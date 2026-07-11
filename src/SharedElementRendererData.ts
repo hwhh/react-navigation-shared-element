@@ -107,7 +107,10 @@ export default class SharedElementRendererData
     // depth is an INTERRUPT on the same-level navigator (e.g. a pop that begins
     // while a push is still flying) — fall through and SUPERSEDE the in-flight
     // transition, reconfiguring route/prevRoute from the latest focus below.
-    if (this.isTransitionStarted && nestingDepth > this.transitionNestingDepth) {
+    if (
+      this.isTransitionStarted &&
+      nestingDepth > this.transitionNestingDepth
+    ) {
       return;
     }
 
@@ -143,7 +146,9 @@ export default class SharedElementRendererData
       this.prevRoute = this.focusedRoute;
       this.route = null;
       const closingScene = this.getScene(this.prevRoute);
-      this.routeAnimValue = closingScene ? closingScene.getAnimValue(true) : null;
+      this.routeAnimValue = closingScene
+        ? closingScene.getAnimValue(true)
+        : null;
     } else {
       // Push, or a pop that interrupts an in-flight push: focus already moved, so
       // the incoming route is `focusedRoute` and the outgoing is `prevFocusedRoute`.
@@ -315,14 +320,15 @@ export default class SharedElementRendererData
   }*/
 
   private registerScene(scene: SharedElementSceneData) {
-    // Dedup by route.key. `scene` is the SAME persistent sceneData instance for
-    // the lifetime of a SharedElementSceneView, and willFocus/didFocus both call
-    // this on every visit. Without this guard the same scene was pushed ~2x per
-    // focus, fanning out duplicate update subscriptions and growing the array
-    // until the blind FIFO cap could evict a still-active scene. If it's already
-    // registered there is nothing to update — subscriptions are (re)attached by
-    // updateSceneListeners as route/prevRoute change.
-    if (this.scenes.some((sc) => sc.scene.route.key === scene.route.key)) {
+    const existingIndex = this.scenes.findIndex(
+      (record) => record.scene.route.key === scene.route.key
+    );
+    if (existingIndex >= 0) {
+      const existing = this.scenes[existingIndex];
+      if (existing.scene === scene) return;
+      existing.subscription?.();
+      this.scenes[existingIndex] = { scene, subscription: null };
+      this.updateSceneListeners();
       return;
     }
     this.scenes.push({
@@ -341,9 +347,7 @@ export default class SharedElementRendererData
   // screens are unsubscribed and removed immediately instead of lingering in the
   // scene table until FIFO eviction.
   removeScene(scene: SharedElementSceneData) {
-    const index = this.scenes.findIndex(
-      (sc) => sc.scene.route.key === scene.route.key
-    );
+    const index = this.scenes.findIndex((record) => record.scene === scene);
     if (index < 0) return;
     const { subscription } = this.scenes[index];
     this.scenes.splice(index, 1);

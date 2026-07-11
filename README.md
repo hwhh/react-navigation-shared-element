@@ -1,4 +1,4 @@
-# react-navigation-shared-element (New Architecture fork)
+# react-navigation-shared-element (legacy JS-stack adapter)
 
 React Navigation bindings for [`react-native-shared-element`](../rn-shared-element) — shared-element transitions for the **JS** Stack Navigator. 💫
 
@@ -8,16 +8,16 @@ by Hein Rutjes, updated for **React Navigation v7/v8** and **React Native 0.86 /
 It is the JS **binding**; the native primitive it drives lives at
 [`../rn-shared-element`](../rn-shared-element) (`react-native-shared-element`, `0.9.0-rc0`).
 
-> Fork status: proven working on **Expo SDK 57 / React Native 0.86 / New Architecture**, on **both iOS and Android**,
-> driving the React Navigation v7/v8 JS-stack binding. The shared element flies, resizes and cross-fades with correct
-> rounded corners on all surfaces.
->
-> Public API is **unchanged from upstream** — this is a compatibility/port fork, not a redesign.
+> This package is intentionally limited to the JS `@react-navigation/stack`
+> navigator. It is not a native-stack adapter. Use the explicit
+> `createSharedElementJSStackNavigator` export in new code; the original
+> `createSharedElementStackNavigator` name remains as a deprecated compatibility
+> alias.
 
 ## React Navigation 7 / 8 support
 
 The original binding targeted React Navigation 4/5/6. This fork targets **React Navigation v7 and v8**, and wraps the
-**JS `@react-navigation/stack`** — **not** `@react-navigation/native-stack`. `createSharedElementStackNavigator`
+**JS `@react-navigation/stack`** — **not** `@react-navigation/native-stack`. `createSharedElementJSStackNavigator`
 composes the JS Stack, so everything that works there (custom `cardStyleInterpolator`, gestures, header options) works here.
 
 Porting to v7/v8 required reworking the internal route state machine because React Navigation reordered the transition
@@ -63,7 +63,7 @@ This binding expects the following peers in your app:
 
 Three steps enable a shared-element transition:
 
-1. Create a stack with `createSharedElementStackNavigator`.
+1. Create a stack with `createSharedElementJSStackNavigator`.
 2. Wrap the elements you want to fly with `<SharedElement>` and give each a unique `id` on **both** screens.
 3. Declare a `sharedElements` config on the destination `Screen`.
 
@@ -73,11 +73,11 @@ Three steps enable a shared-element transition:
 // App.jsx
 import * as React from 'react';
 import { NavigationContainer } from '@react-navigation/native';
-import { createSharedElementStackNavigator } from 'react-navigation-shared-element';
+import { createSharedElementJSStackNavigator } from 'react-navigation-shared-element/js-stack';
 import ListScreen from './ListScreen';
 import DetailScreen from './DetailScreen';
 
-const Stack = createSharedElementStackNavigator();
+const Stack = createSharedElementJSStackNavigator();
 
 export default function App() {
   return (

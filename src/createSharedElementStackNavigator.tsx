@@ -37,7 +37,7 @@ import { EventEmitter } from "./utils/EventEmitter";
 
 let _navigatorId = 1;
 
-export default function createSharedElementStackNavigator<
+export default function createSharedElementJSStackNavigator<
   ParamList extends ParamListBase
 >(options?: { name?: string; debug?: boolean }) {
   // Verify that no other options than 'name' or 'debug' are provided.
@@ -118,17 +118,20 @@ export default function createSharedElementStackNavigator<
 
     React.useEffect(
       () =>
-        navigation.addListener?.("tabPress", (e) => {
+        (
+          navigation as typeof navigation & {
+            addListener?: (
+              type: "tabPress",
+              listener: (event: EventArg<"tabPress", true>) => void
+            ) => () => void;
+          }
+        ).addListener?.("tabPress", (e) => {
           const isFocused = navigation.isFocused();
 
           // Run the operation in the next frame so we're sure all listeners have been run
           // This is necessary to know if preventDefault() has been called
           requestAnimationFrame(() => {
-            if (
-              state.index > 0 &&
-              isFocused &&
-              !(e as EventArg<"tabPress", true>).defaultPrevented
-            ) {
+            if (state.index > 0 && isFocused && !e.defaultPrevented) {
               // When user taps on already focused tab and we're inside the tab,
               // reset the stack to replicate native behaviour
               navigation.dispatch({

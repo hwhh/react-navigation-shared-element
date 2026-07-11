@@ -1,18 +1,30 @@
-export class EventEmitter {
-  private listeners: {
-    [key: string]: ((any) => void)[];
-  } = {};
+type Listener = (routeKey: string) => void;
 
-  emit(name: string, e: any): void {
-    if (this.listeners[name]) {
-      this.listeners[name].forEach((callback) => callback(e));
-    }
+/** Minimal focus emitter with idempotent subscription cleanup. */
+export class EventEmitter {
+  private readonly listeners = new Map<string, Set<Listener>>();
+
+  emit(name: string, routeKey: string): void {
+    const listeners = this.listeners.get(name);
+    if (!listeners) return;
+    for (const listener of [...listeners]) listener(routeKey);
   }
 
-  addListener(name: string, callback: (any) => any): () => void {
-    this.listeners[name] = this.listeners[name] || [];
-    this.listeners[name].push(callback);
-    return () =>
-      this.listeners[name].splice(this.listeners[name].indexOf(callback), 1);
+  addListener(name: string, listener: Listener): () => void {
+    let listeners = this.listeners.get(name);
+    if (!listeners) {
+      listeners = new Set();
+      this.listeners.set(name, listeners);
+    }
+    listeners.add(listener);
+
+    let subscribed = true;
+    return () => {
+      if (!subscribed) return;
+      subscribed = false;
+      const current = this.listeners.get(name);
+      current?.delete(listener);
+      if (current?.size === 0) this.listeners.delete(name);
+    };
   }
 }

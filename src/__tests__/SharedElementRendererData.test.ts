@@ -153,7 +153,7 @@ describe("SharedElementRendererData route state machine", () => {
     expect(p.prevRoute).not.toBeNull();
   });
 
-  test("(d) registerScene dedups by route.key; removeScene drops the entry", () => {
+  test("(d) a remounted scene replaces its route key and stale cleanup is ignored", () => {
     const rd = new SharedElementRendererData();
     const { list, detail } = makeScenes();
 
@@ -164,13 +164,25 @@ describe("SharedElementRendererData route state machine", () => {
     focusScene(rd, detail);
     expect(peek(rd).scenes).toHaveLength(2);
 
-    // A DIFFERENT sceneData instance sharing List's route.key must not duplicate.
+    // A DIFFERENT sceneData instance sharing List's route.key replaces the old
+    // owner without duplicating the record.
     const listRemount = new FakeSceneData({ key: "list", name: "List" });
     focus(rd, listRemount, "willFocus");
     focus(rd, listRemount, "didFocus");
     expect(peek(rd).scenes).toHaveLength(2);
+    expect(
+      peek(rd).scenes.find((record) => record.scene.route.key === "list")?.scene
+    ).toBe(listRemount);
 
+    // The old component may unmount after the replacement has registered. Its
+    // cleanup must not delete the new owner.
     rd.removeScene!(list as any);
+    expect(peek(rd).scenes.map((record) => record.scene.route.key)).toEqual([
+      "list",
+      "detail",
+    ]);
+
+    rd.removeScene!(listRemount as any);
     const keys = peek(rd).scenes.map((s) => s.scene.route.key);
     expect(keys).toEqual(["detail"]);
     expect(keys).not.toContain("list");
