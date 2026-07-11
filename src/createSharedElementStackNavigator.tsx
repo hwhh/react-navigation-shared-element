@@ -9,17 +9,17 @@ import {
   ParamListBase,
   StackActions,
   EventArg,
+  NavigatorTypeBagBase,
+  useLocale,
 } from "@react-navigation/native";
 import {
   CardAnimationContext,
   StackView,
   StackNavigationOptions,
+  StackNavigationEventMap,
+  StackNavigationProp,
   createStackNavigator,
 } from "@react-navigation/stack";
-import {
-  StackNavigationConfig,
-  StackNavigationEventMap,
-} from "@react-navigation/stack/lib/typescript/src/types";
 import * as React from "react";
 import { Platform } from "react-native";
 
@@ -65,19 +65,26 @@ export default function createSharedElementStackNavigator<
   type Props = React.ComponentProps<
     ReturnType<typeof createStackNavigator>["Navigator"]
   > &
-    StackRouterOptions &
-    StackNavigationConfig;
+    StackRouterOptions;
 
   function SharedElementStackNavigator({
     initialRouteName,
     children,
     screenOptions,
+    layout,
+    screenLayout,
+    screenListeners,
+    router,
+    routeNamesChangeBehavior,
     ...rest
   }: Props) {
     const defaultOptions = {
       gestureEnabled: Platform.OS === "ios",
-      animationEnabled: Platform.OS !== "web",
+      animation: (Platform.OS === "web" ? "none" : "default") as
+        | "none"
+        | "default",
     };
+    const { direction } = useLocale();
     const { state, descriptors, navigation, NavigationContent } =
       useNavigationBuilder<
         StackNavigationState<ParamListBase>,
@@ -88,6 +95,11 @@ export default function createSharedElementStackNavigator<
       >(StackRouter, {
         initialRouteName,
         children,
+        layout,
+        screenLayout,
+        screenListeners,
+        router,
+        routeNamesChangeBehavior,
         screenOptions:
           typeof screenOptions === "function"
             ? (...args) => ({
@@ -157,11 +169,11 @@ export default function createSharedElementStackNavigator<
             <SharedElementRendererContext.Provider value={rendererDataProxy}>
               <NavigationContent>
                 <StackView
-                  detachInactiveScreens={Platform.OS !== "android"}
                   {...rest}
                   state={state}
                   descriptors={descriptors}
                   navigation={navigation}
+                  direction={direction}
                 />
                 {rendererDataRef.current ? (
                   <SharedElementRendererView
@@ -176,12 +188,17 @@ export default function createSharedElementStackNavigator<
     );
   }
 
-  const navigatorFactory = createNavigatorFactory<
-    StackNavigationState<ParamList>,
-    StackNavigationOptions,
-    StackNavigationEventMap,
-    typeof SharedElementStackNavigator
-  >(SharedElementStackNavigator);
+  interface SharedElementStackTypeBag extends NavigatorTypeBagBase {
+    State: StackNavigationState<this["ParamList"]>;
+    ScreenOptions: StackNavigationOptions;
+    EventMap: StackNavigationEventMap;
+    ActionHelpers: StackActionHelpers<this["ParamList"]>;
+    Navigator: typeof SharedElementStackNavigator;
+  }
+
+  const navigatorFactory = createNavigatorFactory<SharedElementStackTypeBag>(
+    SharedElementStackNavigator
+  );
 
   const { Navigator, Screen } = navigatorFactory<ParamList>();
 
@@ -191,7 +208,8 @@ export default function createSharedElementStackNavigator<
       RouteName,
       StackNavigationState<ParamList>,
       StackNavigationOptions,
-      StackNavigationEventMap
+      StackNavigationEventMap,
+      StackNavigationProp<ParamList, RouteName>
     >,
     "component" | "children"
   > & {
@@ -217,12 +235,13 @@ export default function createSharedElementStackNavigator<
   function getSharedElementsChildrenProps(children: React.ReactNode) {
     return React.Children.toArray(children).reduce<any[]>((acc, child) => {
       if (React.isValidElement(child)) {
+        const childProps = child.props as any;
         if (child.type === wrapScreen) {
-          acc.push(child.props);
+          acc.push(childProps);
         }
 
         if (child.type === React.Fragment) {
-          acc.push(...getSharedElementsChildrenProps(child.props.children));
+          acc.push(...getSharedElementsChildrenProps(childProps.children));
         }
       }
       return acc;

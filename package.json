@@ -10,11 +10,12 @@
     "clean": "expo-module clean",
     "lint": "expo-module lint",
     "test": "expo-module test",
+    "test:unit": "jest",
+    "jest": "jest",
     "prepare": "expo-module prepare",
     "prepublishOnly": "expo-module prepublishOnly",
     "expo-module": "expo-module",
-    "changelog": "conventional-changelog -p angular -i CHANGELOG.md -s",
-    "install:5": "yarn add --dev @react-navigation/bottom-tabs@5 @react-navigation/material-top-tabs@5 @react-navigation/native@5 @react-navigation/stack@5"
+    "changelog": "conventional-changelog -p angular -i CHANGELOG.md -s"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org/"
@@ -44,25 +45,31 @@
   },
   "devDependencies": {
     "@commitlint/config-conventional": "^15.0.0",
-    "@react-navigation/bottom-tabs": "^6.0.9",
-    "@react-navigation/material-top-tabs": "^6.0.6",
-    "@react-navigation/native": "^6.0.6",
-    "@react-navigation/stack": "^6.0.11",
-    "@types/react": "^17.0.15",
-    "@types/react-native": "^0.64.12",
+    "@react-navigation/bottom-tabs": "^8.0.0-alpha",
+    "@react-navigation/native": "^8.0.0-alpha",
+    "@react-navigation/stack": "^8.0.0-alpha",
+    "@types/jest": "^29.5.12",
+    "@types/node": "^20.11.0",
+    "@types/react": "^19.0.0",
     "commitlint": "^15.0.0",
     "conventional-changelog-cli": "^2.1.1",
     "eslint": "^7.32.0",
     "expo-module-scripts": "^2.0.0",
+    "jest": "^29.7.0",
     "prettier": "^2.4.1",
     "react-native-shared-element": "^0.8.8",
-    "react-navigation": "^4.4.4",
-    "react-navigation-stack": "^2.10.4",
-    "react-navigation-tabs": "^2.11.1"
+    "ts-jest": "^29.1.2",
+    "typescript": "^5.3.0"
   },
   "peerDependencies": {
+    "@react-navigation/native": ">=7.0.0",
+    "@react-navigation/stack": ">=7.0.0",
     "react": "*",
     "react-native": "*",
-    "react-native-shared-element": "*"
-  }
+    "react-native-gesture-handler": ">=3.0.0",
+    "react-native-safe-area-context": ">=5.5.0",
+    "react-native-screens": "*",
+    "react-native-shared-element": "0.9.0-rc0"
+  },
+  "react-native": "src/index.ts"
 }

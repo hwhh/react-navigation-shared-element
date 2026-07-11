@@ -1,4 +1,73 @@
-# [Unreleased]
+# Changelog
+
+This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below the
+`Unreleased` section are inherited from upstream
+[react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element).
+
+## [Unreleased] — New Architecture (Fabric) fork
+
+New Architecture (Fabric) fork of the React Navigation JS-stack binding. Proven
+working on Expo SDK 57 / React Native 0.86 / New Architecture, on **both** iOS and
+Android, with the React Navigation **v7/v8** JS `Stack`
+(`createSharedElementStackNavigator`) — the shared element flies, resizes, and
+cross-fades with correct rounded corners.
+
+Public API is unchanged from upstream: `createSharedElementStackNavigator`,
+`<SharedElement>`, and the `sharedElements` static.
+
+### Added
+
+- Support for **@react-navigation v7/v8** — the JS `@react-navigation/stack`
+  (`createSharedElementStackNavigator` wraps it), **not** native-stack.
+
+### Changed
+
+- **Route state-machine rework for v7/v8.** React Navigation reordered the
+  lifecycle so `focus`/`didFocus` now fire **before** `transitionStart` on a
+  **push** (v6 fired them in the reverse order). The binding tracks `focusedRoute`
+  / `prevFocusedRoute` internally to drive the transition off the new ordering.
+- **Fixed the reverse (pop/back) flight.** On a **pop**, v7/v8 fire
+  `transitionStart(closing)` **before** the revealed screen's `didFocus` — the
+  opposite of a push. The state machine now detects a "clean pop" (the closing
+  screen is still focused, `focusedRoute === route`) and defers landing the
+  destination until that `didFocus` arrives, so the element **shrinks back** into
+  the list tile instead of hard-cutting. A pop that *interrupts* an in-flight push
+  (focus already moved) still resolves immediately from `focusedRoute` /
+  `prevFocusedRoute`. Covered by `SharedElementRendererData` unit tests (b)/(e).
+- Paired with `react-native-shared-element@0.9.0-rc0` (Fabric primitive).
+- Replaced the deprecated `InteractionManager.runAfterInteractions` didFocus
+  deferral with `requestAnimationFrame` (RN 0.86 deprecated `InteractionManager`).
+
+### Compatibility / requirements
+
+- Peers: `@react-navigation/native`, `@react-navigation/stack` **v7/v8** (the JS
+  `Stack`, not native-stack), `react-native-shared-element`,
+  `react-native-gesture-handler >= 3`, `react-native-safe-area-context >= 5.5`,
+  `react-native-screens`.
+- Requires the New Architecture (Fabric); see the primitive's changelog.
+
+### Known issues / gotchas
+
+- **Android: use a transform-free card interpolator.** The JS stack's default
+  (slide) `cardStyleInterpolator` animates a `transform`, which trips RN 0.86
+  Android's synchronous-mount transform-override assert (a debug crash). Supply a
+  transform-free interpolator, e.g.:
+
+  ```js
+  screenOptions={{
+    cardStyleInterpolator: ({ current }) => ({
+      cardStyle: { opacity: current.progress },
+    }),
+  }}
+  ```
+
+  This is also the classic shared-element look — the element flies while the card
+  fades.
+- **iOS transition view sizing.** The native transition view must carry
+  `style={StyleSheet.absoluteFill}` or Fabric sizes it `0x0`.
+
+---
 
 # [3.1.3](https://github.com/IjzerenHein/react-navigation-shared-element/compare/v3.1.2...v3.1.3) (2021-09-01)
 

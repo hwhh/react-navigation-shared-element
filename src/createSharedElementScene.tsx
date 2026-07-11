@@ -5,7 +5,7 @@ import {
 } from "@react-navigation/stack";
 import hoistNonReactStatics from "hoist-non-react-statics";
 import * as React from "react";
-import { View, StyleSheet, InteractionManager } from "react-native";
+import { View, StyleSheet } from "react-native";
 import { nodeFromRef } from "react-native-shared-element";
 
 import { ISharedElementRendererData } from "./SharedElementRendererData";
@@ -49,12 +49,7 @@ function isActiveRoute(
   navigation: StackNavigationProp<any>,
   route: Route<any>
 ): boolean {
-  // @ts-ignore: getState is supported by navigation 6
-  const state: NavigationState = navigation.getState
-    ? // @ts-ignore: getState is supported by navigation 6
-      navigation.getState()
-    : // @ts-ignore: dangerouslyGetState is provided for navigation 5 compatibility
-      navigation.dangerouslyGetState();
+  const state = navigation.getState() as NavigationState;
   const activeRoute = getActiveRoute(state);
   return route.name === activeRoute.name;
 }
@@ -128,6 +123,17 @@ function createSharedElementScene(
 
     componentWillUnmount() {
       Object.values(this.subscriptions).forEach((unsubscribe) => unsubscribe());
+      // Drop this scene from the renderer's scene table on unmount (e.g. a
+      // popped screen) so it's unsubscribed and removed immediately rather than
+      // lingering until FIFO eviction. `rendererData` is a proxy that forwards
+      // to the real renderer via `.source`; fall back to itself when accessed
+      // directly.
+      const source = (
+        rendererData as unknown as {
+          source?: ISharedElementRendererData;
+        }
+      ).source;
+      (source ?? rendererData).removeScene?.(this.sceneData);
     }
 
     render() {
@@ -170,7 +176,9 @@ function createSharedElementScene(
       if (isActiveRoute(navigation, route)) {
         this.sceneData.updateRoute(route);
         rendererData.updateSceneState(this.sceneData, "willFocus");
-        InteractionManager.runAfterInteractions(() => {
+        // Defer the didFocus to the next frame so it lands after the initial
+        // layout pass (InteractionManager was deprecated in RN 0.86).
+        requestAnimationFrame(() => {
           //console.log("onDidFocus: ", this.props.route);
           this.sceneData.updateRoute(this.props.route);
           rendererData.updateSceneState(this.sceneData, "didFocus");

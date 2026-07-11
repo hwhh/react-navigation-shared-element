@@ -28,6 +28,10 @@ export interface ISharedElementRendererData {
     scene: SharedElementSceneData,
     eventType: SharedElementSceneEventType
   ): void;
+  // Optional so implementations that don't manage a scene table (and the
+  // v4 renderer path) remain valid. The concrete renderer implements it and
+  // callers invoke it defensively.
+  removeScene?(scene: SharedElementSceneData): void;
   readonly nestingDepth: number;
   addDebugRef(): number;
   releaseDebugRef(): number;
@@ -73,6 +77,13 @@ export default class SharedElementRendererData
   private prevRoute: SharedElementRoute | null = null;
   private routeAnimValue: SharedElementAnimatedValue;
 
+  // React Navigation 7/8 fires focus/didFocus for the incoming screen BEFORE
+  // transitionStart (v6 fired them after). We track the focused route and the
+  // one focused just before it so startTransition can recover the outgoing
+  // (prev) route even though `this.route` has already advanced.
+  private focusedRoute: SharedElementRoute | null = null;
+  private prevFocusedRoute: SharedElementRoute | null = null;
+
   private scene: SharedElementSceneData | null = null;
   private prevScene: SharedElementSceneData | null = null;
   private sceneAnimValue: SharedElementAnimatedValue;
@@ -90,35 +101,62 @@ export default class SharedElementRendererData
         `[${navigatorId}]startTransition, closing: ${closing}, nestingDepth: ${nestingDepth}`
       );
 
-    if (!this.isTransitionStarted || this.route) {
-      this.prevRoute = this.route;
-      this.route = null;
-      this.routeAnimValue = null;
-
-      // When a transition wasn't completely fully, but a new transition
-      // has already started, then the `willBlur` event is not called.
-      // For this particular case, we capture the animation-value of the
-      // last (previous) scene that is now being hidden.
-      if (this.isTransitionStarted) {
-        const scene = this.getScene(this.prevRoute);
-        if (scene) {
-          this.routeAnimValue = scene.getAnimValue(true);
-        }
-      }
-
-      this.isTransitionStarted = true;
-      this.isTransitionClosing = closing;
-      this.transitionNavigatorId = navigatorId;
-      this.transitionNestingDepth = nestingDepth;
-    } else {
-      // When navigators are nested, `startTransition` may be called multiple
-      // times. In such as case, we want to use the most shallow navigator,
-      // as that is the one doing the transition.
-      if (nestingDepth < this.transitionNestingDepth) {
-        this.transitionNavigatorId = navigatorId;
-        this.transitionNestingDepth = nestingDepth;
-      }
+    // When navigators are nested, startTransition may fire for several of them.
+    // Ignore anything STRICTLY deeper than the transition we're already tracking
+    // (the most shallow navigator owns the transition). A start at the SAME
+    // depth is an INTERRUPT on the same-level navigator (e.g. a pop that begins
+    // while a push is still flying) — fall through and SUPERSEDE the in-flight
+    // transition, reconfiguring route/prevRoute from the latest focus below.
+    if (this.isTransitionStarted && nestingDepth > this.transitionNestingDepth) {
+      return;
     }
+
+    this.isTransitionStarted = true;
+    this.isTransitionClosing = closing;
+    this.transitionNavigatorId = navigatorId;
+    this.transitionNestingDepth = nestingDepth;
+
+    // React Navigation 7/8 fires the focus lifecycle around transitionStart in
+    // OPPOSITE orders for push vs pop, so we handle them separately:
+    //
+    //  PUSH (closing=false): focus/didFocus for the incoming screen already ran,
+    //    so `focusedRoute` is the incoming route and `prevFocusedRoute` is the
+    //    outgoing one. Configure the whole transition here.
+    //
+    //  POP (closing=true): transitionStart fires BEFORE the revealed screen
+    //    re-focuses. So the currently `focusedRoute` is the CLOSING (source)
+    //    screen, and the target (destination) route isn't known yet — it arrives
+    //    via the upcoming willFocusScene, which sets `this.route` and re-runs
+    //    updateSharedElements. We seed prevRoute + the (inverted) anim value from
+    //    the closing scene now; `route` stays null until willFocus lands.
+    //    (Reading prevFocusedRoute here — as a push does — would be stale/null on
+    //    a pop and the reverse flight would never run.)
+    // A "clean pop" is a pop whose destination has NOT re-focused yet — the
+    // closing (top) screen is still the focused one, so `focusedRoute === route`.
+    // (On a push, or a pop that INTERRUPTS an in-flight push, focus has already
+    // moved to the destination, so this is false and we take the push branch.)
+    const cleanPop = closing && this.focusedRoute === this.route;
+    if (cleanPop) {
+      // Destination focuses AFTER this (see didFocusScene): seed prevRoute + the
+      // inverted anim value from the closing scene now, leave `route` for the
+      // upcoming didFocus to land and run the flight.
+      this.prevRoute = this.focusedRoute;
+      this.route = null;
+      const closingScene = this.getScene(this.prevRoute);
+      this.routeAnimValue = closingScene ? closingScene.getAnimValue(true) : null;
+    } else {
+      // Push, or a pop that interrupts an in-flight push: focus already moved, so
+      // the incoming route is `focusedRoute` and the outgoing is `prevFocusedRoute`.
+      this.route = this.focusedRoute;
+      this.prevRoute = this.prevFocusedRoute;
+      const animScene = closing
+        ? this.getScene(this.prevRoute)
+        : this.getScene(this.route);
+      this.routeAnimValue = animScene ? animScene.getAnimValue(closing) : null;
+    }
+
+    this.updateSceneListeners();
+    this.updateSharedElements();
   }
 
   endTransition(closing: boolean, navigatorId: string, nestingDepth: number) {
@@ -127,21 +165,29 @@ export default class SharedElementRendererData
         `[${navigatorId}]endTransition, closing: ${closing}, nestingDepth: ${nestingDepth}`
       );
 
+    // Only settle the transition we actually started. If a same-navigator
+    // transition superseded this one (see startTransition), the superseded
+    // transition's late transitionEnd reports the OTHER `closing` value — e.g.
+    // the interrupted push's end (closing:false) arriving after a pop
+    // (closing:true) took over. Matching on `closing` keeps end#1 from tearing
+    // down the in-flight superseding transition; its real end settles it later.
     if (
       !this.isTransitionStarted ||
-      this.transitionNavigatorId !== navigatorId
+      this.transitionNavigatorId !== navigatorId ||
+      this.isTransitionClosing !== closing
     ) {
       return;
     }
 
     this.isTransitionStarted = false;
 
-    if (this.prevRoute != null) {
-      this.prevRoute = null;
-      this.routeAnimValue = null;
-      this.updateSceneListeners();
-      this.updateSharedElements();
-    }
+    // Settle: the flight is over, keep only the now-focused route.
+    this.prevRoute = null;
+    this.prevFocusedRoute = null;
+    this.routeAnimValue = null;
+    this.route = this.focusedRoute;
+    this.updateSceneListeners();
+    this.updateSharedElements();
   }
 
   updateSceneState(
@@ -218,15 +264,28 @@ export default class SharedElementRendererData
         `[${scene.navigatorId}]didFocus, scene: "${scene.name}", depth: ${scene.nestingDepth}`
       );
 
-    if (!this.route || this.prevRoute) {
-      this.route = scene.route;
-    } else {
-      const routeScene = this.getScene(this.route);
-      if (routeScene && routeScene.nestingDepth <= scene.nestingDepth) {
-        this.route = scene.route;
-      }
+    // Track the focus change so startTransition (which fires AFTER focus on a
+    // push) can recover the outgoing route.
+    if (!this.focusedRoute || this.focusedRoute.key !== scene.route.key) {
+      this.prevFocusedRoute = this.focusedRoute;
+      this.focusedRoute = scene.route;
     }
     this.registerScene(scene);
+
+    if (!this.isTransitionStarted) {
+      // Idle: keep `route` on the settled screen.
+      this.route = scene.route;
+    } else if (this.isTransitionClosing && !this.route) {
+      // POP: the revealed (destination) screen re-focuses AFTER startTransition,
+      // which seeded prevRoute + the inverted anim value from the closing scene
+      // but left `route` null. This didFocus is the destination landing — set it
+      // and run the transition so the element flies back. (Without this, a pop
+      // never completes because willFocusScene ran before the transition started
+      // and returned early.)
+      this.route = scene.route;
+      this.updateSceneListeners();
+      this.updateSharedElements();
+    }
   }
 
   /*willBlurScene(scene: SharedElementSceneData): void {
@@ -256,6 +315,16 @@ export default class SharedElementRendererData
   }*/
 
   private registerScene(scene: SharedElementSceneData) {
+    // Dedup by route.key. `scene` is the SAME persistent sceneData instance for
+    // the lifetime of a SharedElementSceneView, and willFocus/didFocus both call
+    // this on every visit. Without this guard the same scene was pushed ~2x per
+    // focus, fanning out duplicate update subscriptions and growing the array
+    // until the blind FIFO cap could evict a still-active scene. If it's already
+    // registered there is nothing to update — subscriptions are (re)attached by
+    // updateSceneListeners as route/prevRoute change.
+    if (this.scenes.some((sc) => sc.scene.route.key === scene.route.key)) {
+      return;
+    }
     this.scenes.push({
       scene,
       subscription: null,
@@ -266,6 +335,19 @@ export default class SharedElementRendererData
       subscription?.();
     }
     this.updateSceneListeners();
+  }
+
+  // Explicitly drop a scene when its SharedElementSceneView unmounts, so popped
+  // screens are unsubscribed and removed immediately instead of lingering in the
+  // scene table until FIFO eviction.
+  removeScene(scene: SharedElementSceneData) {
+    const index = this.scenes.findIndex(
+      (sc) => sc.scene.route.key === scene.route.key
+    );
+    if (index < 0) return;
+    const { subscription } = this.scenes[index];
+    this.scenes.splice(index, 1);
+    subscription?.();
   }
 
   private updateSceneListeners() {
