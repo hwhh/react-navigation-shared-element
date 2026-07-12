@@ -177,6 +177,18 @@ type SharedTransitionElementConfig = {
 destination ids must each be unique in one request. Any number of elements can participate; all of them share one clock
 and one atomic active/restore state.
 
+When the destination layout is mounted before its real content is available, keep the host stable and delay only its
+registration:
+
+```tsx
+<SharedElement id="expense.surface" enabled={expense != null}>
+  <ExpenseScreen expense={expense} />
+</SharedElement>
+```
+
+Changing `enabled` does not remount the child subtree. It prevents the coordinator from treating a skeleton, stale cache
+entry, or zero-content placeholder as the final capture target.
+
 ## Lifecycle guarantees
 
 The protocol is intentionally strict:

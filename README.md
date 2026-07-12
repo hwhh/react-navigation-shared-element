@@ -66,7 +66,7 @@ consumers do not install a second navigator:
 | `@react-navigation/native`       | 7 / 8                   | Required by `./js-stack`; the native-stack app owns its navigator. |
 | `@react-navigation/stack`        | 7 / 8                   | Required only by `./js-stack`.                                     |
 | `react-native-shared-element`    | `0.9.0-rc0` (this fork) | The native primitive.                                              |
-| `react-native-gesture-handler`   | `>=3`                   | Required only by `./js-stack`.                                     |
+| `react-native-gesture-handler`   | `>=2.28`                | Required only by `./js-stack`; Expo 57's 2.32 line is supported.   |
 | `react-native-safe-area-context` | `>=5.5`                 | Required only by `./js-stack`.                                     |
 | `react-native-screens`           | any recent              | Required only by `./js-stack`.                                     |
 | `react` / `react-native`         | RN 0.86                 | New Architecture.                                                  |

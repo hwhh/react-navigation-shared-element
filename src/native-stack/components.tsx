@@ -46,10 +46,17 @@ export function SharedTransitionScene({
 
 export type SharedElementProps = Omit<PrimitiveSharedElementProps, "onNode"> & {
   id: string;
+  /**
+   * Keep the native host mounted for layout, but publish it only when its
+   * semantic content is ready to capture. This avoids snapshotting a loading
+   * placeholder without remounting the destination subtree.
+   */
+  enabled?: boolean;
 };
 
 export function SharedElement({
   id,
+  enabled = true,
   style,
   children,
   ...props
@@ -64,8 +71,8 @@ export function SharedElement({
   const owner = React.useRef<RegistrationOwner>({});
   const onNode = React.useCallback(
     (node: SharedElementNode | null) =>
-      registerElement(routeId, id, owner.current, node),
-    [id, registerElement, routeId]
+      registerElement(routeId, id, owner.current, enabled ? node : null),
+    [enabled, id, registerElement, routeId]
   );
   React.useEffect(
     () => () => registerElement(routeId, id, owner.current, null),
@@ -76,7 +83,7 @@ export function SharedElement({
     <PrimitiveSharedElement
       {...props}
       onNode={onNode}
-      style={[style, shouldConceal(routeId, id) && styles.concealed]}
+      style={[style, enabled && shouldConceal(routeId, id) && styles.concealed]}
     >
       {children}
     </PrimitiveSharedElement>
