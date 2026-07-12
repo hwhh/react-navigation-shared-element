@@ -145,7 +145,7 @@ describe("native-stack shared transition state machine", () => {
     expect(state).toEqual(initialSharedTransitionState);
   });
 
-  it("waits for every close destination before navigation and motion", () => {
+  it("captures every close source before navigation, then starts atomically", () => {
     let state = reduce(initialSharedTransitionState, {
       type: "begin",
       session: session("close", true),
@@ -153,7 +153,7 @@ describe("native-stack shared transition state machine", () => {
     state = event(state, 0, "ready");
     expect(state.session?.phase).toBe("capturing-source");
     state = event(state, 1, "ready");
-    expect(state.session?.phase).toBe("ready");
+    expect(state.session?.phase).toBe("source-ready");
 
     const beforeNavigation = reduce(state, {
       type: "start-motion",
@@ -166,8 +166,48 @@ describe("native-stack shared transition state machine", () => {
       sessionId: 11,
       dispatch: "action",
     });
+    expect(state.session?.phase).toBe("ready");
     state = reduce(state, { type: "start-motion", sessionId: 11 });
     expect(state.session?.phase).toBe("animating");
+  });
+
+  it("degrades only missing close targets after navigation", () => {
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: session("close"),
+    });
+    state = event(state, 0, "start-ready");
+    state = event(state, 1, "start-ready");
+    expect(state.session?.phase).toBe("source-ready");
+
+    state = reduce(state, {
+      type: "navigation-dispatched",
+      sessionId: 11,
+      dispatch: "action",
+    });
+    expect(state.session?.phase).toBe("waiting-destination");
+
+    state = reduce(state, {
+      type: "degrade-missing-destination",
+      sessionId: 11,
+    });
+    expect(state.session).toMatchObject({
+      phase: "ready",
+      degraded: true,
+    });
+    expect(state.session?.elements.every((element) => element.ready)).toBe(
+      true
+    );
+
+    const lateDestination = reduce(state, {
+      type: "sync-destination",
+      sessionId: 11,
+      endpoints: new Map([
+        ["photo", endpoint(11)],
+        ["title", endpoint(12)],
+      ]),
+    });
+    expect(lateDestination).toBe(state);
   });
 
   it("ignores stale lifecycle callbacks with a recycled tag generation", () => {
@@ -189,6 +229,11 @@ describe("native-stack shared transition state machine", () => {
     });
     state = event(state, 0, "ready");
     state = event(state, 1, "ready");
+    state = reduce(state, {
+      type: "navigation-dispatched",
+      sessionId: 11,
+      dispatch: "action",
+    });
     expect(state.session?.phase).toBe("ready");
 
     state = reduce(state, {

@@ -36,6 +36,7 @@ import type {
 
 const MAX_NATIVE_ID = 2_147_483_647;
 const DEFAULT_PHASE_TIMEOUT = 2_000;
+const DEFAULT_CLOSE_DESTINATION_GRACE = 180;
 const DEFAULT_RESTORATION_TIMEOUT = 750;
 const ANIMATION_DEADLINE_SLACK = 500;
 
@@ -43,6 +44,11 @@ type ReducedMotionMode = "system" | "always" | "never";
 
 export type SharedTransitionProviderProps = React.PropsWithChildren<{
   phaseTimeoutMs?: number;
+  /**
+   * Time allowed for a close destination to remount after navigation. Missing
+   * virtualized targets then degrade to an in-place fade-out.
+   */
+  closeDestinationGraceMs?: number;
   restorationTimeoutMs?: number;
   reducedMotion?: ReducedMotionMode;
   onFailure?: (failure: SharedTransitionFailure) => void;
@@ -145,6 +151,7 @@ function timeoutFailure(
 export function SharedTransitionProvider({
   children,
   phaseTimeoutMs,
+  closeDestinationGraceMs,
   restorationTimeoutMs,
   reducedMotion = "system",
   onFailure,
@@ -316,6 +323,8 @@ export function SharedTransitionProvider({
   React.useEffect(() => {
     if (
       !session ||
+      session.degraded ||
+      session.phase === "animating" ||
       session.phase === "restoring" ||
       session.phase === "complete"
     ) {
@@ -331,7 +340,13 @@ export function SharedTransitionProvider({
         "destination"
       ),
     });
-  }, [registryVersion, session?.id, session?.phase, session?.toRoute]);
+  }, [
+    registryVersion,
+    session?.degraded,
+    session?.id,
+    session?.phase,
+    session?.toRoute,
+  ]);
 
   const invokeNavigation = React.useCallback(
     (sessionId: number, preferFallback: boolean) => {
@@ -375,7 +390,7 @@ export function SharedTransitionProvider({
 
   React.useEffect(() => {
     if (!session) return;
-    if (session.phase === "source-ready" && session.direction === "open") {
+    if (session.phase === "source-ready") {
       invokeNavigation(session.id, false);
       return;
     }
@@ -383,7 +398,6 @@ export function SharedTransitionProvider({
       return;
     }
     motionStarted.current = session.id;
-    if (session.direction === "close") invokeNavigation(session.id, false);
     dispatch({ type: "start-motion", sessionId: session.id });
     progress.value = withTiming(
       1,
@@ -403,6 +417,21 @@ export function SharedTransitionProvider({
       }
     );
   }, [finishMotion, invokeNavigation, progress, reducedMotion, session]);
+
+  const hasMissingCloseDestination =
+    session?.direction === "close" &&
+    session.phase === "waiting-destination" &&
+    session.navigation !== "pending" &&
+    session.elements.some((element) => !element.end);
+
+  React.useEffect(() => {
+    if (!session || !hasMissingCloseDestination) return;
+    const sessionId = session.id;
+    const timeout = setTimeout(() => {
+      dispatch({ type: "degrade-missing-destination", sessionId });
+    }, positiveDeadline(closeDestinationGraceMs, DEFAULT_CLOSE_DESTINATION_GRACE));
+    return () => clearTimeout(timeout);
+  }, [closeDestinationGraceMs, hasMissingCloseDestination, session?.id]);
 
   React.useEffect(() => {
     if (!session?.failure) return;
@@ -528,7 +557,11 @@ export function SharedTransitionProvider({
             active={session.active}
             start={element.start}
             end={element.end ?? undefined}
-            animation={element.config.animation ?? "move"}
+            animation={
+              session.degraded && !element.end
+                ? "fade-out"
+                : element.config.animation ?? "move"
+            }
             resize={element.config.resize ?? "auto"}
             align={element.config.align ?? "auto"}
             debug={element.config.debug}

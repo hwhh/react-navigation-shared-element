@@ -48,6 +48,8 @@ export type SharedTransitionSession = Readonly<{
   phase: Exclude<SharedTransitionPhase, "idle">;
   navigation: NavigationDispatch;
   active: boolean;
+  /** True when one or more close targets degrade to source-only fade-out. */
+  degraded: boolean;
   elements: readonly SessionElement[];
   failure: SharedTransitionFailure | null;
 }>;
@@ -74,6 +76,7 @@ export type SharedTransitionAction =
       dispatch: Exclude<NavigationDispatch, "pending">;
     }
   | { type: "start-motion"; sessionId: number }
+  | { type: "degrade-missing-destination"; sessionId: number }
   | { type: "finish-motion"; sessionId: number }
   | {
       type: "fail";
@@ -122,7 +125,7 @@ function deriveReadiness(
       ? session
       : { ...session, phase: "capturing-source" };
   }
-  if (session.direction === "open" && session.navigation === "pending") {
+  if (session.navigation === "pending") {
     return { ...session, phase: "source-ready" };
   }
   return {
@@ -243,6 +246,7 @@ export function createSharedTransitionSession(input: {
     phase: "capturing-source",
     navigation: "pending",
     active: true,
+    degraded: false,
     failure: null,
     elements: input.elements.map((config, index) => {
       const start = input.sources.get(config.id);
@@ -274,6 +278,7 @@ export function sharedTransitionReducer(
   if (!session || action.sessionId !== session.id) return state;
 
   if (action.type === "sync-destination") {
+    if (session.degraded) return state;
     let changed = false;
     const elements = session.elements.map((element) => {
       const end = action.endpoints.get(element.config.id) ?? null;
@@ -389,6 +394,26 @@ export function sharedTransitionReducer(
       return state;
     }
     return { session: { ...session, phase: "animating" } };
+  }
+
+  if (action.type === "degrade-missing-destination") {
+    if (
+      session.direction !== "close" ||
+      session.phase !== "waiting-destination" ||
+      session.navigation === "pending"
+    ) {
+      return state;
+    }
+    let changed = false;
+    const elements = session.elements.map((element) => {
+      if (element.end || element.ready || !element.startReady) return element;
+      changed = true;
+      return { ...element, ready: true };
+    });
+    if (!changed) return state;
+    return {
+      session: deriveReadiness({ ...session, degraded: true, elements }),
+    };
   }
 
   if (action.type === "finish-motion") {

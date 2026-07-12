@@ -195,9 +195,10 @@ The protocol is intentionally strict:
 
 1. Snapshot exact source nodes and mount every native transition.
 2. Wait for `start-ready` from every generation-matched source.
-3. For opens, dispatch navigation only after that source barrier.
-4. Track destination mounts and wait for `ready` from every exact destination.
-5. For closes, dispatch navigation only after both endpoint barriers.
+3. Dispatch open or close navigation only after that source barrier.
+4. Track destination mounts after navigation and wait for `ready` from every exact destination.
+5. On close, give detached or virtualized destinations a short remount window. A target that still does not exist becomes
+   a source-only fade-out; ready targets continue their configured transition in the same session.
 6. Start every element from the same Reanimated shared value.
 7. Set every transition inactive in one state change, then wait for every `restored` event before unlocking.
 
@@ -214,10 +215,11 @@ System Reduce Motion is the default. The provider listens for accessibility chan
 policy to `withTiming`. `reducedMotion="always"` and `reducedMotion="never"` are available for deterministic app policy
 and tests.
 
-`phaseTimeoutMs` defaults to 2000 ms for source capture and destination readiness. Motion has a bounded deadline of
-`duration + 500 ms`. `restorationTimeoutMs` defaults to 750 ms. A timeout marks all transitions inactive together, uses
-the fallback only if navigation has not already occurred, and eventually clears the session even if native restoration
-events never arrive.
+`phaseTimeoutMs` defaults to 2000 ms for source capture and destination readiness. `closeDestinationGraceMs` defaults to
+180 ms; it is the post-navigation window in which a detached close target can remount before only that missing element
+degrades to an in-place fade-out. Motion has a bounded deadline of `duration + 500 ms`. `restorationTimeoutMs` defaults
+to 750 ms. A timeout marks all transitions inactive together, uses the fallback only if navigation has not already
+occurred, and eventually clears the session even if native restoration events never arrive.
 
 Use `onFailure` for telemetry. `useSharedTransition()` also exposes the current `failure`, `phase`, `direction`, and
 `isRunning` values.
