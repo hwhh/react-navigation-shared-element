@@ -1,7 +1,7 @@
 {
   "name": "react-navigation-shared-element",
   "version": "3.1.3",
-  "description": "Legacy React Navigation JS-stack adapter for react-native-shared-element",
+  "description": "Fabric shared-element coordinator for native-stack with a legacy React Navigation JS-stack adapter",
   "main": "build/index.js",
   "types": "build/index.d.ts",
   "packageManager": "yarn@4.12.0",
@@ -15,6 +15,11 @@
       "types": "./build/js-stack.d.ts",
       "react-native": "./src/js-stack.ts",
       "default": "./build/js-stack.js"
+    },
+    "./native-stack": {
+      "types": "./build/native-stack.d.ts",
+      "react-native": "./src/native-stack.ts",
+      "default": "./build/native-stack.js"
     },
     "./package.json": "./package.json"
   },
@@ -53,13 +58,16 @@
   "homepage": "https://github.com/IjzerenHein/react-navigation-shared-element#readme",
   "files": [
     "src/",
-    "build/"
+    "build/",
+    "docs/"
   ],
   "dependencies": {
     "hoist-non-react-statics": "^3.3.2"
   },
   "devDependencies": {
+    "@babel/core": "7.29.7",
     "@commitlint/config-conventional": "^15.0.0",
+    "@react-native/metro-config": "0.86.0",
     "@react-navigation/native": "8.0.0-alpha.35",
     "@react-navigation/stack": "8.0.0-alpha.44",
     "@types/jest": "^29.5.12",
@@ -74,9 +82,11 @@
     "react": "19.2.3",
     "react-native": "0.86.0",
     "react-native-gesture-handler": "3.0.2",
+    "react-native-reanimated": "4.5.0",
     "react-native-safe-area-context": "5.7.0",
     "react-native-screens": "4.25.2",
-    "react-native-shared-element": "0.8.9",
+    "react-native-shared-element": ">=0.9.0-rc0 <0.10.0",
+    "react-native-worklets": "0.10.0",
     "ts-jest": "^29.1.2",
     "typescript": "^5.3.0"
   },
@@ -86,9 +96,34 @@
     "react": "*",
     "react-native": "*",
     "react-native-gesture-handler": ">=3.0.0",
+    "react-native-reanimated": ">=4.5.0 <5",
     "react-native-safe-area-context": ">=5.5.0",
     "react-native-screens": "*",
-    "react-native-shared-element": ">=0.9.0-rc0 <0.10.0"
+    "react-native-shared-element": ">=0.9.0-rc0 <0.10.0",
+    "react-native-worklets": ">=0.10.0 <1"
+  },
+  "peerDependenciesMeta": {
+    "@react-navigation/native": {
+      "optional": true
+    },
+    "@react-navigation/stack": {
+      "optional": true
+    },
+    "react-native-gesture-handler": {
+      "optional": true
+    },
+    "react-native-reanimated": {
+      "optional": true
+    },
+    "react-native-safe-area-context": {
+      "optional": true
+    },
+    "react-native-screens": {
+      "optional": true
+    },
+    "react-native-worklets": {
+      "optional": true
+    }
   },
   "react-native": "src/index.ts"
 }

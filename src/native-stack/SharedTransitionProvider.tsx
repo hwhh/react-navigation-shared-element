@@ -1,0 +1,554 @@
+import * as React from "react";
+import { AccessibilityInfo, StyleSheet, View } from "react-native";
+import {
+  cancelAnimation,
+  Easing,
+  ReduceMotion,
+  runOnJS,
+  useReducedMotion,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
+import { type SharedElementNode } from "react-native-shared-element";
+import { ReanimatedSharedElementTransition } from "react-native-shared-element/reanimated";
+
+import { CoordinatorContext, type CoordinatorContextValue } from "./context";
+import { NavigationGate } from "./navigationGate";
+import {
+  SharedElementRegistry,
+  type RegistrationOwner,
+  type RouteSnapshot,
+} from "./registry";
+import {
+  createSharedTransitionSession,
+  initialSharedTransitionState,
+  normalizeTransitionElements,
+  sharedTransitionReducer,
+  type SharedTransitionLifecycle,
+  type SharedTransitionSession,
+} from "./stateMachine";
+import type {
+  ResolvedSharedTransitionElement,
+  SharedElementEndpoint,
+  SharedTransitionFailure,
+  SharedTransitionRequest,
+} from "./types";
+
+const MAX_NATIVE_ID = 2_147_483_647;
+const DEFAULT_PHASE_TIMEOUT = 2_000;
+const DEFAULT_RESTORATION_TIMEOUT = 750;
+const ANIMATION_DEADLINE_SLACK = 500;
+
+type ReducedMotionMode = "system" | "always" | "never";
+
+export type SharedTransitionProviderProps = React.PropsWithChildren<{
+  phaseTimeoutMs?: number;
+  restorationTimeoutMs?: number;
+  reducedMotion?: ReducedMotionMode;
+  onFailure?: (failure: SharedTransitionFailure) => void;
+}>;
+
+type SessionCallbacks = {
+  sessionId: number;
+  navigation: NavigationGate;
+  failureReported: boolean;
+};
+
+function positiveDeadline(value: number | undefined, fallback: number) {
+  return Number.isFinite(value) && value != null && value >= 0
+    ? value
+    : fallback;
+}
+
+function transitionDuration(
+  request: SharedTransitionRequest,
+  elements: readonly ResolvedSharedTransitionElement[]
+) {
+  if (elements.length === 0) return 0;
+  const fallback = request.direction === "open" ? 650 : 520;
+  if (request.duration == null) return fallback;
+  if (!Number.isFinite(request.duration) || request.duration < 0) {
+    throw new Error(
+      "Shared transition duration must be a finite non-negative number"
+    );
+  }
+  return Math.min(request.duration, 10_000);
+}
+
+function endpointsFor(
+  elements: readonly ResolvedSharedTransitionElement[],
+  route: RouteSnapshot | null,
+  side: "source" | "destination"
+) {
+  const endpoints = new Map<string, SharedElementEndpoint | null>();
+  for (const config of elements) {
+    const elementId = side === "source" ? config.fromId : config.toId;
+    const node = route?.elements.get(elementId) ?? null;
+    endpoints.set(
+      config.id,
+      node && route ? { node, ancestor: route.ancestor } : null
+    );
+  }
+  return endpoints;
+}
+
+function useSystemReducedMotion(mode: ReducedMotionMode) {
+  const initialSystemValue = useReducedMotion();
+  const [systemValue, setSystemValue] = React.useState(initialSystemValue);
+
+  React.useEffect(() => {
+    if (mode !== "system") return;
+    let mounted = true;
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then((enabled) => {
+        if (mounted) setSystemValue(enabled);
+      })
+      .catch(() => undefined);
+    const subscription = AccessibilityInfo.addEventListener(
+      "reduceMotionChanged",
+      setSystemValue
+    );
+    return () => {
+      mounted = false;
+      subscription.remove();
+    };
+  }, [mode]);
+
+  return mode === "always" || (mode === "system" && systemValue);
+}
+
+function timeoutFailure(
+  sessionId: number,
+  phase: SharedTransitionSession["phase"]
+): SharedTransitionFailure {
+  if (phase === "capturing-source" || phase === "source-ready") {
+    return {
+      code: "source-timeout",
+      message: "Timed out while capturing shared transition sources",
+      sessionId,
+    };
+  }
+  if (phase === "animating") {
+    return {
+      code: "animation-timeout",
+      message: "Timed out while animating shared elements",
+      sessionId,
+    };
+  }
+  return {
+    code: "destination-timeout",
+    message: "Timed out while waiting for shared transition destinations",
+    sessionId,
+  };
+}
+
+export function SharedTransitionProvider({
+  children,
+  phaseTimeoutMs,
+  restorationTimeoutMs,
+  reducedMotion = "system",
+  onFailure,
+}: SharedTransitionProviderProps) {
+  const [state, dispatch] = React.useReducer(
+    sharedTransitionReducer,
+    initialSharedTransitionState
+  );
+  const [registryVersion, bumpRegistryVersion] = React.useReducer(
+    (version) => version + 1,
+    0
+  );
+  const registry = React.useRef<SharedElementRegistry | null>(null);
+  if (!registry.current) {
+    registry.current = new SharedElementRegistry(bumpRegistryVersion);
+  }
+  const session = state.session;
+  const callbacks = React.useRef<SessionCallbacks | null>(null);
+  const locked = React.useRef(false);
+  const nextSessionId = React.useRef(1);
+  const nextTransitionId = React.useRef(1);
+  const motionStarted = React.useRef<number | null>(null);
+  const progress = useSharedValue(0);
+  const shouldReduceMotion = useSystemReducedMotion(reducedMotion);
+  const onFailureRef = React.useRef(onFailure);
+  onFailureRef.current = onFailure;
+
+  const reportFailure = React.useCallback(
+    (failure: SharedTransitionFailure) => {
+      try {
+        onFailureRef.current?.(failure);
+      } catch {
+        // Telemetry must never block fallback navigation or native restoration.
+      }
+    },
+    []
+  );
+
+  const invokeImmediate = React.useCallback(
+    (
+      request: SharedTransitionRequest,
+      failure: SharedTransitionFailure | null
+    ) => {
+      locked.current = true;
+      try {
+        if (failure) reportFailure(failure);
+        (failure ? request.fallback ?? request.action : request.action)();
+      } catch (error) {
+        reportFailure({
+          code: "navigation-error",
+          message:
+            error instanceof Error
+              ? error.message
+              : "A navigation callback threw an unknown error",
+        });
+      } finally {
+        locked.current = false;
+      }
+    },
+    [reportFailure]
+  );
+
+  const begin = React.useCallback(
+    (request: SharedTransitionRequest) => {
+      if (locked.current) return false;
+
+      let elements: readonly ResolvedSharedTransitionElement[];
+      let duration: number;
+      try {
+        if (
+          !request.fromRoute ||
+          !request.toRoute ||
+          request.fromRoute === request.toRoute ||
+          (request.direction !== "open" && request.direction !== "close")
+        ) {
+          throw new Error(
+            "Shared transitions require distinct source and destination routes"
+          );
+        }
+        elements = normalizeTransitionElements(request.elements);
+        duration = transitionDuration(request, elements);
+      } catch (error) {
+        invokeImmediate(request, {
+          code: "invalid-request",
+          message:
+            error instanceof Error
+              ? error.message
+              : "Invalid transition request",
+        });
+        return true;
+      }
+
+      if (shouldReduceMotion || duration === 0) {
+        invokeImmediate(request, null);
+        return true;
+      }
+
+      const source = registry.current?.snapshot(request.fromRoute) ?? null;
+      const sources = endpointsFor(elements, source, "source");
+      const missingSource = elements.find(
+        (element) => !sources.get(element.id)
+      );
+      if (!source || missingSource) {
+        invokeImmediate(request, {
+          code: "source-unavailable",
+          message: missingSource
+            ? `Source shared element is not mounted: ${missingSource.fromId}`
+            : `Source shared transition scene is not mounted: ${request.fromRoute}`,
+          elementId: missingSource?.id,
+        });
+        return true;
+      }
+
+      if (nextTransitionId.current + elements.length > MAX_NATIVE_ID) {
+        nextTransitionId.current = 1;
+      }
+      const id = nextSessionId.current++;
+      const firstTransitionId = nextTransitionId.current;
+      nextTransitionId.current += elements.length;
+      const destination = registry.current?.snapshot(request.toRoute) ?? null;
+      const destinations = endpointsFor(elements, destination, "destination");
+      const session = createSharedTransitionSession({
+        id,
+        firstTransitionId,
+        direction: request.direction,
+        fromRoute: request.fromRoute,
+        toRoute: request.toRoute,
+        duration,
+        elements,
+        sources: sources as ReadonlyMap<string, SharedElementEndpoint>,
+        destinations,
+      });
+
+      locked.current = true;
+      callbacks.current = {
+        sessionId: id,
+        navigation: new NavigationGate(
+          request.action,
+          request.fallback ?? null
+        ),
+        failureReported: false,
+      };
+      motionStarted.current = null;
+      progress.value = 0;
+      dispatch({ type: "begin", session });
+      return true;
+    },
+    [invokeImmediate, progress, shouldReduceMotion]
+  );
+
+  const registerScene = React.useCallback(
+    (
+      routeId: string,
+      owner: RegistrationOwner,
+      node: SharedElementNode | null
+    ) => registry.current?.registerScene(routeId, owner, node),
+    []
+  );
+  const registerElement = React.useCallback(
+    (
+      routeId: string,
+      elementId: string,
+      owner: RegistrationOwner,
+      node: SharedElementNode | null
+    ) => registry.current?.registerElement(routeId, elementId, owner, node),
+    []
+  );
+
+  React.useEffect(() => {
+    if (
+      !session ||
+      session.phase === "restoring" ||
+      session.phase === "complete"
+    ) {
+      return;
+    }
+    const destination = registry.current?.snapshot(session.toRoute) ?? null;
+    dispatch({
+      type: "sync-destination",
+      sessionId: session.id,
+      endpoints: endpointsFor(
+        session.elements.map((element) => element.config),
+        destination,
+        "destination"
+      ),
+    });
+  }, [registryVersion, session?.id, session?.phase, session?.toRoute]);
+
+  const invokeNavigation = React.useCallback(
+    (sessionId: number, preferFallback: boolean) => {
+      const current = callbacks.current;
+      if (!current || current.sessionId !== sessionId) {
+        return;
+      }
+      const claim = current.navigation.claim(preferFallback);
+      if (!claim) return;
+      dispatch({
+        type: "navigation-dispatched",
+        sessionId,
+        dispatch: claim.dispatch,
+      });
+      try {
+        claim.callback();
+      } catch (error) {
+        const failure: SharedTransitionFailure = {
+          code: "navigation-error",
+          message:
+            error instanceof Error
+              ? error.message
+              : "A navigation callback threw an unknown error",
+          sessionId,
+        };
+        current.failureReported = true;
+        reportFailure(failure);
+        dispatch({
+          type: "fail",
+          sessionId,
+          failure,
+        });
+      }
+    },
+    [reportFailure]
+  );
+
+  const finishMotion = React.useCallback((sessionId: number) => {
+    dispatch({ type: "finish-motion", sessionId });
+  }, []);
+
+  React.useEffect(() => {
+    if (!session) return;
+    if (session.phase === "source-ready" && session.direction === "open") {
+      invokeNavigation(session.id, false);
+      return;
+    }
+    if (session.phase !== "ready" || motionStarted.current === session.id) {
+      return;
+    }
+    motionStarted.current = session.id;
+    if (session.direction === "close") invokeNavigation(session.id, false);
+    dispatch({ type: "start-motion", sessionId: session.id });
+    progress.value = withTiming(
+      1,
+      {
+        duration: session.duration,
+        easing: Easing.bezier(0.22, 1, 0.36, 1),
+        reduceMotion:
+          reducedMotion === "always"
+            ? ReduceMotion.Always
+            : reducedMotion === "never"
+            ? ReduceMotion.Never
+            : ReduceMotion.System,
+      },
+      (finished) => {
+        "worklet";
+        if (finished) runOnJS(finishMotion)(session.id);
+      }
+    );
+  }, [finishMotion, invokeNavigation, progress, reducedMotion, session]);
+
+  React.useEffect(() => {
+    if (!session?.failure) return;
+    const current = callbacks.current;
+    if (current?.sessionId === session.id && !current.failureReported) {
+      current.failureReported = true;
+      reportFailure(session.failure);
+    }
+    if (session.phase === "restoring") {
+      cancelAnimation(progress);
+      invokeNavigation(session.id, true);
+    }
+  }, [invokeNavigation, progress, reportFailure, session]);
+
+  React.useEffect(() => {
+    if (!session || session.phase === "complete") return;
+    const { id: sessionId, phase, duration } = session;
+    if (phase === "restoring") {
+      const timeout = setTimeout(() => {
+        dispatch({
+          type: "force-complete",
+          sessionId,
+          failure: {
+            code: "restoration-timeout",
+            message:
+              "Timed out while restoring native shared element visibility",
+            sessionId,
+          },
+        });
+      }, positiveDeadline(restorationTimeoutMs, DEFAULT_RESTORATION_TIMEOUT));
+      return () => clearTimeout(timeout);
+    }
+    const delay =
+      phase === "animating"
+        ? duration + ANIMATION_DEADLINE_SLACK
+        : positiveDeadline(phaseTimeoutMs, DEFAULT_PHASE_TIMEOUT);
+    const timeout = setTimeout(() => {
+      dispatch({
+        type: "fail",
+        sessionId,
+        expectedPhase: phase,
+        failure: timeoutFailure(sessionId, phase),
+      });
+    }, delay);
+    return () => clearTimeout(timeout);
+  }, [
+    phaseTimeoutMs,
+    restorationTimeoutMs,
+    session?.duration,
+    session?.id,
+    session?.phase,
+  ]);
+
+  React.useEffect(() => {
+    if (session?.phase !== "complete") return;
+    dispatch({ type: "clear", sessionId: session.id });
+  }, [session]);
+
+  React.useEffect(() => {
+    if (session || !callbacks.current) return;
+    callbacks.current = null;
+    locked.current = false;
+    motionStarted.current = null;
+  }, [session]);
+
+  React.useEffect(
+    () => () => {
+      cancelAnimation(progress);
+      locked.current = false;
+      callbacks.current = null;
+    },
+    [progress]
+  );
+
+  const shouldConceal = React.useCallback(
+    (routeId: string, elementId: string) => {
+      if (
+        !session?.active ||
+        routeId !== session.toRoute ||
+        session.phase === "restoring" ||
+        session.phase === "complete"
+      ) {
+        return false;
+      }
+      const element = session.elements.find(
+        (candidate) => candidate.config.toId === elementId
+      );
+      return !!element && !element.ready;
+    },
+    [session]
+  );
+
+  const context = React.useMemo<CoordinatorContextValue>(
+    () => ({
+      begin,
+      registerScene,
+      registerElement,
+      shouldConceal,
+      phase: session?.phase ?? "idle",
+      direction: session?.direction ?? null,
+      failure: session?.failure ?? null,
+    }),
+    [
+      begin,
+      registerElement,
+      registerScene,
+      session?.direction,
+      session?.failure,
+      session?.phase,
+      shouldConceal,
+    ]
+  );
+
+  return (
+    <CoordinatorContext.Provider value={context}>
+      <View style={styles.fill}>
+        {children}
+        {session?.elements.map((element) => (
+          <ReanimatedSharedElementTransition
+            key={`${session.id}:${element.config.id}`}
+            progress={progress}
+            transitionId={element.transitionId}
+            active={session.active}
+            start={element.start}
+            end={element.end ?? undefined}
+            animation={element.config.animation ?? "move"}
+            resize={element.config.resize ?? "auto"}
+            align={element.config.align ?? "auto"}
+            debug={element.config.debug}
+            onLifecycle={(event) => {
+              dispatch({
+                type: "lifecycle",
+                sessionId: session.id,
+                event: event.nativeEvent as SharedTransitionLifecycle,
+              });
+            }}
+          />
+        ))}
+      </View>
+    </CoordinatorContext.Provider>
+  );
+}
+
+/** Concise aliases for the native-stack subpath API. */
+export const Provider = SharedTransitionProvider;
+
+const styles = StyleSheet.create({
+  fill: { flex: 1 },
+});

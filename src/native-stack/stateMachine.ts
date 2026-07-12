@@ -1,0 +1,447 @@
+import { nodeIdentity, sameIdentity, sameNode } from "./registry";
+import type {
+  ResolvedSharedTransitionElement,
+  SharedElementEndpoint,
+  SharedElementIdentity,
+  SharedTransitionDirection,
+  SharedTransitionElement,
+  SharedTransitionFailure,
+  SharedTransitionFailureCode,
+  SharedTransitionPhase,
+} from "./types";
+
+export type SharedTransitionLifecyclePhase =
+  | "start-ready"
+  | "end-ready"
+  | "ready"
+  | "restored"
+  | "capture-failed"
+  | "invalidated";
+
+export type SharedTransitionLifecycle = Readonly<{
+  transitionId: number;
+  phase: SharedTransitionLifecyclePhase;
+  reason: string;
+  startNode: SharedElementIdentity;
+  endNode: SharedElementIdentity;
+}>;
+
+export type SessionElement = Readonly<{
+  config: ResolvedSharedTransitionElement;
+  transitionId: number;
+  start: SharedElementEndpoint;
+  end: SharedElementEndpoint | null;
+  startReady: boolean;
+  endReady: boolean;
+  ready: boolean;
+  restored: boolean;
+}>;
+
+export type NavigationDispatch = "pending" | "action" | "fallback";
+
+export type SharedTransitionSession = Readonly<{
+  id: number;
+  direction: SharedTransitionDirection;
+  fromRoute: string;
+  toRoute: string;
+  duration: number;
+  phase: Exclude<SharedTransitionPhase, "idle">;
+  navigation: NavigationDispatch;
+  active: boolean;
+  elements: readonly SessionElement[];
+  failure: SharedTransitionFailure | null;
+}>;
+
+export type SharedTransitionState = Readonly<{
+  session: SharedTransitionSession | null;
+}>;
+
+export type SharedTransitionAction =
+  | { type: "begin"; session: SharedTransitionSession }
+  | {
+      type: "sync-destination";
+      sessionId: number;
+      endpoints: ReadonlyMap<string, SharedElementEndpoint | null>;
+    }
+  | {
+      type: "lifecycle";
+      sessionId: number;
+      event: SharedTransitionLifecycle;
+    }
+  | {
+      type: "navigation-dispatched";
+      sessionId: number;
+      dispatch: Exclude<NavigationDispatch, "pending">;
+    }
+  | { type: "start-motion"; sessionId: number }
+  | { type: "finish-motion"; sessionId: number }
+  | {
+      type: "fail";
+      sessionId: number;
+      expectedPhase?: SharedTransitionSession["phase"];
+      failure: SharedTransitionFailure;
+    }
+  | {
+      type: "force-complete";
+      sessionId: number;
+      failure?: SharedTransitionFailure;
+    }
+  | { type: "clear"; sessionId: number };
+
+export const initialSharedTransitionState: SharedTransitionState = {
+  session: null,
+};
+
+const emptyIdentity: SharedElementIdentity = {
+  nodeHandle: 0,
+  surfaceId: 0,
+  mountGeneration: 0,
+};
+
+function allStartReady(session: SharedTransitionSession) {
+  return session.elements.every((element) => element.startReady);
+}
+
+function allReady(session: SharedTransitionSession) {
+  return session.elements.every((element) => element.ready);
+}
+
+function deriveReadiness(
+  session: SharedTransitionSession
+): SharedTransitionSession {
+  if (
+    session.phase === "restoring" ||
+    session.phase === "complete" ||
+    session.phase === "animating" ||
+    session.phase === "ready"
+  ) {
+    return session;
+  }
+  if (!allStartReady(session)) {
+    return session.phase === "capturing-source"
+      ? session
+      : { ...session, phase: "capturing-source" };
+  }
+  if (session.direction === "open" && session.navigation === "pending") {
+    return { ...session, phase: "source-ready" };
+  }
+  return {
+    ...session,
+    phase: allReady(session) ? "ready" : "waiting-destination",
+  };
+}
+
+function failure(
+  session: SharedTransitionSession,
+  code: SharedTransitionFailureCode,
+  message: string,
+  elementId?: string,
+  nativeReason?: string
+): SharedTransitionSession {
+  return {
+    ...session,
+    phase: "restoring",
+    active: false,
+    failure: {
+      code,
+      message,
+      sessionId: session.id,
+      elementId,
+      nativeReason,
+    },
+    elements: session.elements.map((element) => ({
+      ...element,
+      restored: false,
+    })),
+  };
+}
+
+function sameEndpoint(
+  first: SharedElementEndpoint | null,
+  second: SharedElementEndpoint | null
+) {
+  return (
+    first === second ||
+    (!!first &&
+      !!second &&
+      sameNode(first.node, second.node) &&
+      sameNode(first.ancestor, second.ancestor))
+  );
+}
+
+function lifecycleMatches(
+  element: SessionElement,
+  event: SharedTransitionLifecycle
+) {
+  if (!sameIdentity(nodeIdentity(element.start.node), event.startNode)) {
+    return false;
+  }
+  const expectedEnd = element.end
+    ? nodeIdentity(element.end.node)
+    : emptyIdentity;
+  return sameIdentity(expectedEnd, event.endNode);
+}
+
+export function normalizeTransitionElements(
+  elements: readonly SharedTransitionElement[]
+): readonly ResolvedSharedTransitionElement[] {
+  if (elements.length === 0) {
+    throw new Error("A shared transition requires at least one element");
+  }
+  const ids = new Set<string>();
+  const sourceIds = new Set<string>();
+  const destinationIds = new Set<string>();
+
+  return elements.map((element) => {
+    const config = typeof element === "string" ? { id: element } : element;
+    const fromId = config.fromId ?? config.id;
+    const toId = config.toId ?? config.id;
+    for (const [kind, value] of [
+      ["transition", config.id],
+      ["source", fromId],
+      ["destination", toId],
+    ] as const) {
+      if (typeof value !== "string" || value.length === 0) {
+        throw new Error(
+          `Shared transition ${kind} ids must be non-empty strings`
+        );
+      }
+    }
+    if (ids.has(config.id)) {
+      throw new Error(`Duplicate transition id: ${config.id}`);
+    }
+    if (sourceIds.has(fromId)) {
+      throw new Error(`Duplicate source element id: ${fromId}`);
+    }
+    if (destinationIds.has(toId)) {
+      throw new Error(`Duplicate destination element id: ${toId}`);
+    }
+    ids.add(config.id);
+    sourceIds.add(fromId);
+    destinationIds.add(toId);
+    return { ...config, fromId, toId };
+  });
+}
+
+export function createSharedTransitionSession(input: {
+  id: number;
+  firstTransitionId: number;
+  direction: SharedTransitionDirection;
+  fromRoute: string;
+  toRoute: string;
+  duration: number;
+  elements: readonly ResolvedSharedTransitionElement[];
+  sources: ReadonlyMap<string, SharedElementEndpoint>;
+  destinations: ReadonlyMap<string, SharedElementEndpoint | null>;
+}): SharedTransitionSession {
+  return {
+    id: input.id,
+    direction: input.direction,
+    fromRoute: input.fromRoute,
+    toRoute: input.toRoute,
+    duration: input.duration,
+    phase: "capturing-source",
+    navigation: "pending",
+    active: true,
+    failure: null,
+    elements: input.elements.map((config, index) => {
+      const start = input.sources.get(config.id);
+      if (!start) throw new Error(`Missing source endpoint: ${config.fromId}`);
+      return {
+        config,
+        transitionId: input.firstTransitionId + index,
+        start,
+        end: input.destinations.get(config.id) ?? null,
+        startReady: false,
+        endReady: false,
+        ready: false,
+        restored: false,
+      };
+    }),
+  };
+}
+
+export function sharedTransitionReducer(
+  state: SharedTransitionState,
+  action: SharedTransitionAction
+): SharedTransitionState {
+  if (action.type === "begin") {
+    if (state.session) return state;
+    return { session: action.session };
+  }
+
+  const session = state.session;
+  if (!session || action.sessionId !== session.id) return state;
+
+  if (action.type === "sync-destination") {
+    let changed = false;
+    const elements = session.elements.map((element) => {
+      const end = action.endpoints.get(element.config.id) ?? null;
+      if (sameEndpoint(element.end, end)) return element;
+      changed = true;
+      return {
+        ...element,
+        end,
+        endReady: false,
+        ready: false,
+        restored: false,
+      };
+    });
+    if (!changed) return state;
+    if (
+      session.phase === "ready" ||
+      session.phase === "animating" ||
+      session.phase === "restoring" ||
+      session.phase === "complete"
+    ) {
+      return {
+        session: failure(
+          { ...session, elements },
+          "invalidated",
+          "A destination node changed after the transition became ready"
+        ),
+      };
+    }
+    return {
+      session: deriveReadiness({ ...session, elements }),
+    };
+  }
+
+  if (action.type === "lifecycle") {
+    const index = session.elements.findIndex(
+      (element) => element.transitionId === action.event.transitionId
+    );
+    if (index < 0) return state;
+    const current = session.elements[index];
+    if (!lifecycleMatches(current, action.event)) return state;
+    if (
+      action.event.phase === "capture-failed" ||
+      action.event.phase === "invalidated"
+    ) {
+      if (session.phase === "restoring" || session.phase === "complete") {
+        return state;
+      }
+      return {
+        session: failure(
+          session,
+          action.event.phase,
+          `Native shared element "${current.config.id}" ${action.event.phase}`,
+          current.config.id,
+          action.event.reason
+        ),
+      };
+    }
+    if (action.event.phase === "restored") {
+      if (session.phase !== "restoring" || current.restored) return state;
+      const elements = session.elements.map((element, elementIndex) =>
+        elementIndex === index ? { ...element, restored: true } : element
+      );
+      return {
+        session: elements.every((element) => element.restored)
+          ? { ...session, phase: "complete", elements }
+          : { ...session, elements },
+      };
+    }
+    if (
+      session.phase === "animating" ||
+      session.phase === "restoring" ||
+      session.phase === "complete"
+    ) {
+      return state;
+    }
+    if (
+      (action.event.phase === "start-ready" && current.startReady) ||
+      (action.event.phase === "end-ready" && current.endReady) ||
+      (action.event.phase === "ready" && current.ready)
+    ) {
+      return state;
+    }
+    const elements = session.elements.map((element, elementIndex) => {
+      if (elementIndex !== index) return element;
+      if (action.event.phase === "start-ready") {
+        return { ...element, startReady: true };
+      }
+      if (action.event.phase === "end-ready") {
+        return { ...element, endReady: true };
+      }
+      return {
+        ...element,
+        startReady: true,
+        endReady: true,
+        ready: true,
+      };
+    });
+    return { session: deriveReadiness({ ...session, elements }) };
+  }
+
+  if (action.type === "navigation-dispatched") {
+    if (session.navigation !== "pending") return state;
+    return {
+      session: deriveReadiness({
+        ...session,
+        navigation: action.dispatch,
+      }),
+    };
+  }
+
+  if (action.type === "start-motion") {
+    if (session.phase !== "ready" || session.navigation === "pending") {
+      return state;
+    }
+    return { session: { ...session, phase: "animating" } };
+  }
+
+  if (action.type === "finish-motion") {
+    if (session.phase !== "animating") return state;
+    return {
+      session: {
+        ...session,
+        phase: "restoring",
+        active: false,
+        elements: session.elements.map((element) => ({
+          ...element,
+          restored: false,
+        })),
+      },
+    };
+  }
+
+  if (action.type === "fail") {
+    if (
+      session.phase === "restoring" ||
+      session.phase === "complete" ||
+      (action.expectedPhase && action.expectedPhase !== session.phase)
+    ) {
+      return state;
+    }
+    return {
+      session: {
+        ...session,
+        phase: "restoring",
+        active: false,
+        failure: { ...action.failure, sessionId: session.id },
+        elements: session.elements.map((element) => ({
+          ...element,
+          restored: false,
+        })),
+      },
+    };
+  }
+
+  if (action.type === "force-complete") {
+    return session.phase === "restoring"
+      ? {
+          session: {
+            ...session,
+            phase: "complete",
+            active: false,
+            failure: session.failure ?? action.failure ?? null,
+          },
+        }
+      : state;
+  }
+
+  return action.type === "clear" && session.phase === "complete"
+    ? initialSharedTransitionState
+    : state;
+}

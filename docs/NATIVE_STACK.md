@@ -1,0 +1,217 @@
+# Native-stack shared-element coordinator
+
+`react-navigation-shared-element/native-stack` coordinates the Fabric shared-element primitive around navigation
+actions owned by your app. It does not wrap `@react-navigation/native-stack`, read navigator internals, or use React
+Native `Animated`.
+
+The division of responsibility is deliberate:
+
+- `react-native-shared-element` captures, measures, renders, hides, and restores exact native nodes.
+- Reanimated 4 supplies one UI-thread `SharedValue<number>` for every element in a session.
+- This package owns the deterministic capture/readiness/restoration protocol.
+- Your app owns the navigator and supplies the open or close action.
+
+## Requirements
+
+- React Native 0.86 with Fabric enabled.
+- `react-native-shared-element >=0.9.0-rc0 <0.10.0` with the `./reanimated` entry point and lifecycle events.
+- `react-native-reanimated >=4.5 <5` and `react-native-worklets >=0.10 <1`.
+- A native-stack route whose competing navigator animation and interactive gesture are disabled while this coordinator
+  owns the transition.
+
+This entry point does not import `@react-navigation/stack` or its gesture/safe-area peers. Those optional package peers
+belong only to the root and `./js-stack` legacy adapter.
+
+```tsx
+<Stack.Navigator
+  screenOptions={{
+    animation: "none",
+    gestureEnabled: false,
+    contentStyle: { backgroundColor: "transparent" },
+  }}
+>
+  {/* screens */}
+</Stack.Navigator>
+```
+
+Interactive native-stack swipe progress is not exposed to this coordinator. Use an app-owned close control for a
+coordinated transition; leave the native gesture enabled only on routes where a normal native-stack transition is
+acceptable.
+
+## Setup
+
+Mount one provider above the navigation container. Each mounted screen gets one scene id, and each endpoint gets an id
+that is unique inside that scene.
+
+```tsx
+import { NavigationContainer } from "@react-navigation/native";
+import { createNativeStackNavigator } from "@react-navigation/native-stack";
+import {
+  Provider,
+  Scene,
+  SharedElement,
+  useSharedTransition,
+} from "react-navigation-shared-element/native-stack";
+
+const Stack = createNativeStackNavigator();
+
+export function App() {
+  return (
+    <Provider>
+      <NavigationContainer>
+        <Stack.Navigator
+          screenOptions={{ animation: "none", gestureEnabled: false }}
+        >
+          <Stack.Screen name="Expenses" component={ExpenseList} />
+          <Stack.Screen name="Expense" component={ExpenseDetail} />
+        </Stack.Navigator>
+      </NavigationContainer>
+    </Provider>
+  );
+}
+```
+
+Use a predictable destination scene id. If the same logical destination can be pushed more than once, generate a unique
+scene id before `begin` and pass it in the navigation params; scene ids must be unique among mounted screens.
+
+```tsx
+const LIST_SCENE = "expenses";
+
+function ExpenseList({ navigation }) {
+  const { begin, isRunning } = useSharedTransition();
+
+  const open = (expense) => {
+    const detailScene = `expense:${expense.id}`;
+    begin({
+      direction: "open",
+      fromRoute: LIST_SCENE,
+      toRoute: detailScene,
+      elements: [
+        `expense.${expense.id}.icon`,
+        {
+          id: `expense.${expense.id}.title`,
+          animation: "fade",
+          resize: "clip",
+        },
+      ],
+      action: () => navigation.navigate("Expense", { expense, detailScene }),
+      fallback: () => navigation.navigate("Expense", { expense, detailScene }),
+    });
+  };
+
+  return (
+    <Scene routeKey={LIST_SCENE}>
+      <Pressable disabled={isRunning} onPress={() => open(expense)}>
+        <SharedElement id={`expense.${expense.id}.icon`}>
+          <ExpenseIcon expense={expense} />
+        </SharedElement>
+      </Pressable>
+    </Scene>
+  );
+}
+
+function ExpenseDetail({ route, navigation }) {
+  const { expense, detailScene } = route.params;
+  const { begin } = useSharedTransition();
+
+  const close = () =>
+    begin({
+      direction: "close",
+      fromRoute: detailScene,
+      toRoute: LIST_SCENE,
+      elements: [
+        `expense.${expense.id}.icon`,
+        {
+          id: `expense.${expense.id}.title`,
+          animation: "fade",
+          resize: "clip",
+        },
+      ],
+      action: () => navigation.goBack(),
+      fallback: () => navigation.goBack(),
+    });
+
+  return (
+    <Scene routeKey={detailScene}>
+      <SharedElement id={`expense.${expense.id}.icon`}>
+        <ExpenseIcon expense={expense} />
+      </SharedElement>
+      <Button title="Done" onPress={close} />
+    </Scene>
+  );
+}
+```
+
+## Request contract
+
+`begin(request)` returns `false` only when another session already owns the coordinator. That is a debounce signal: do
+not dispatch a second navigation action. Every non-busy request is consumed and returns `true`.
+
+For a consumed request:
+
+- Reduced motion or `duration: 0` dispatches `action` immediately without mounting an overlay.
+- Invalid configuration or an unavailable source dispatches `fallback`, or `action` when no fallback was supplied.
+- A failure before navigation uses that same fallback rule.
+- A failure after navigation only restores visibility; it never dispatches another callback.
+
+The coordinator claims the selected callback before invoking it, so an exception, native invalidation, timeout, or late
+lifecycle event cannot double-dispatch navigation. Do not add `if (!begin(...)) action()` logic around this API.
+
+### Elements
+
+An element can be a string or a config object:
+
+```ts
+type SharedTransitionElementConfig = {
+  id: string;
+  fromId?: string; // defaults to id
+  toId?: string; // defaults to id
+  animation?: "move" | "fade" | "fade-in" | "fade-out";
+  resize?: "auto" | "stretch" | "clip" | "none";
+  align?: SharedElementAlign;
+  debug?: boolean;
+};
+```
+
+`fromId` and `toId` support endpoints with different scene-local ids. Transition ids, resolved source ids, and resolved
+destination ids must each be unique in one request. Any number of elements can participate; all of them share one clock
+and one atomic active/restore state.
+
+## Lifecycle guarantees
+
+The protocol is intentionally strict:
+
+1. Snapshot exact source nodes and mount every native transition.
+2. Wait for `start-ready` from every generation-matched source.
+3. For opens, dispatch navigation only after that source barrier.
+4. Track destination mounts and wait for `ready` from every exact destination.
+5. For closes, dispatch navigation only after both endpoint barriers.
+6. Start every element from the same Reanimated shared value.
+7. Set every transition inactive in one state change, then wait for every `restored` event before unlocking.
+
+Native lifecycle callbacks include `nodeHandle`, `surfaceId`, and `mountGeneration`. A callback from a recycled tag or a
+superseded session is ignored. A destination generation change after readiness fails the session instead of jumping to a
+new view.
+
+Duplicate `Scene` route ids or duplicate `SharedElement` ids within one mounted scene throw immediately. Registration
+ownership tokens make late ref cleanup idempotent and prevent an old component from unregistering a newer mount.
+
+## Reduced motion, deadlines, and failures
+
+System Reduce Motion is the default. The provider listens for accessibility changes and also passes Reanimated's system
+policy to `withTiming`. `reducedMotion="always"` and `reducedMotion="never"` are available for deterministic app policy
+and tests.
+
+`phaseTimeoutMs` defaults to 2000 ms for source capture and destination readiness. Motion has a bounded deadline of
+`duration + 500 ms`. `restorationTimeoutMs` defaults to 750 ms. A timeout marks all transitions inactive together, uses
+the fallback only if navigation has not already occurred, and eventually clears the session even if native restoration
+events never arrive.
+
+Use `onFailure` for telemetry. `useSharedTransition()` also exposes the current `failure`, `phase`, `direction`, and
+`isRunning` values.
+
+```tsx
+<Provider onFailure={(failure) => reportTransitionFailure(failure)}>
+  {/* navigation */}
+</Provider>
+```

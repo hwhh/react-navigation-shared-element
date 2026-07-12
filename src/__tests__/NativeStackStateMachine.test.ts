@@ -1,0 +1,287 @@
+import { NavigationGate } from "../native-stack/navigationGate";
+import { nodeIdentity } from "../native-stack/registry";
+import {
+  createSharedTransitionSession,
+  initialSharedTransitionState,
+  normalizeTransitionElements,
+  sharedTransitionReducer,
+  type SharedTransitionAction,
+  type SharedTransitionLifecycle,
+  type SharedTransitionSession,
+  type SharedTransitionState,
+} from "../native-stack/stateMachine";
+import type {
+  ExactSharedElementNode,
+  SharedElementEndpoint,
+  SharedTransitionFailure,
+} from "../native-stack/types";
+
+function node(
+  nodeHandle: number,
+  mountGeneration: number
+): ExactSharedElementNode {
+  return {
+    ref: {},
+    nodeHandle,
+    surfaceId: 7,
+    mountGeneration,
+    isParent: true,
+  };
+}
+
+function endpoint(handle: number, generation = 1): SharedElementEndpoint {
+  return {
+    node: node(handle, generation),
+    ancestor: node(handle + 1_000, generation),
+  };
+}
+
+function session(
+  direction: "open" | "close" = "open",
+  withDestinations = false
+) {
+  const elements = normalizeTransitionElements(["photo", "title"]);
+  return createSharedTransitionSession({
+    id: 11,
+    firstTransitionId: 101,
+    direction,
+    fromRoute: "list",
+    toRoute: "detail",
+    duration: 600,
+    elements,
+    sources: new Map([
+      ["photo", endpoint(1)],
+      ["title", endpoint(2)],
+    ]),
+    destinations: new Map([
+      ["photo", withDestinations ? endpoint(11) : null],
+      ["title", withDestinations ? endpoint(12) : null],
+    ]),
+  });
+}
+
+function reduce(state: SharedTransitionState, action: SharedTransitionAction) {
+  return sharedTransitionReducer(state, action);
+}
+
+function lifecycle(
+  current: SharedTransitionSession,
+  index: number,
+  phase: SharedTransitionLifecycle["phase"],
+  overrides: Partial<SharedTransitionLifecycle> = {}
+): SharedTransitionLifecycle {
+  const element = current.elements[index];
+  return {
+    transitionId: element.transitionId,
+    phase,
+    reason: "",
+    startNode: nodeIdentity(element.start.node),
+    endNode: element.end
+      ? nodeIdentity(element.end.node)
+      : { nodeHandle: 0, surfaceId: 0, mountGeneration: 0 },
+    ...overrides,
+  };
+}
+
+function event(
+  state: SharedTransitionState,
+  index: number,
+  phase: SharedTransitionLifecycle["phase"],
+  overrides?: Partial<SharedTransitionLifecycle>
+) {
+  const current = state.session!;
+  return reduce(state, {
+    type: "lifecycle",
+    sessionId: current.id,
+    event: lifecycle(current, index, phase, overrides),
+  });
+}
+
+describe("native-stack shared transition state machine", () => {
+  it("captures every source before opening, then starts and restores as a group", () => {
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: session(),
+    });
+
+    state = event(state, 0, "start-ready");
+    expect(state.session?.phase).toBe("capturing-source");
+    expect(event(state, 0, "start-ready")).toBe(state);
+    state = event(state, 1, "start-ready");
+    expect(state.session?.phase).toBe("source-ready");
+    expect(state.session?.navigation).toBe("pending");
+
+    state = reduce(state, {
+      type: "navigation-dispatched",
+      sessionId: 11,
+      dispatch: "action",
+    });
+    expect(state.session?.phase).toBe("waiting-destination");
+
+    state = reduce(state, {
+      type: "sync-destination",
+      sessionId: 11,
+      endpoints: new Map([
+        ["photo", endpoint(11)],
+        ["title", endpoint(12)],
+      ]),
+    });
+    state = event(state, 0, "ready");
+    expect(state.session?.phase).toBe("waiting-destination");
+    state = event(state, 1, "ready");
+    expect(state.session?.phase).toBe("ready");
+
+    state = reduce(state, { type: "start-motion", sessionId: 11 });
+    expect(state.session?.phase).toBe("animating");
+    expect(state.session?.active).toBe(true);
+    state = reduce(state, { type: "finish-motion", sessionId: 11 });
+    expect(state.session?.phase).toBe("restoring");
+    expect(state.session?.active).toBe(false);
+    state = event(state, 0, "restored");
+    expect(state.session?.phase).toBe("restoring");
+    state = event(state, 1, "restored");
+    expect(state.session?.phase).toBe("complete");
+    state = reduce(state, { type: "clear", sessionId: 11 });
+    expect(state).toEqual(initialSharedTransitionState);
+  });
+
+  it("waits for every close destination before navigation and motion", () => {
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: session("close", true),
+    });
+    state = event(state, 0, "ready");
+    expect(state.session?.phase).toBe("capturing-source");
+    state = event(state, 1, "ready");
+    expect(state.session?.phase).toBe("ready");
+
+    const beforeNavigation = reduce(state, {
+      type: "start-motion",
+      sessionId: 11,
+    });
+    expect(beforeNavigation).toBe(state);
+
+    state = reduce(state, {
+      type: "navigation-dispatched",
+      sessionId: 11,
+      dispatch: "action",
+    });
+    state = reduce(state, { type: "start-motion", sessionId: 11 });
+    expect(state.session?.phase).toBe("animating");
+  });
+
+  it("ignores stale lifecycle callbacks with a recycled tag generation", () => {
+    const started = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: session(),
+    });
+    const stale = event(started, 0, "start-ready", {
+      startNode: { nodeHandle: 1, surfaceId: 7, mountGeneration: 99 },
+    });
+    expect(stale).toBe(started);
+    expect(stale.session?.elements[0].startReady).toBe(false);
+  });
+
+  it("invalidates an atomically-ready session if a destination generation changes", () => {
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: session("close", true),
+    });
+    state = event(state, 0, "ready");
+    state = event(state, 1, "ready");
+    expect(state.session?.phase).toBe("ready");
+
+    state = reduce(state, {
+      type: "sync-destination",
+      sessionId: 11,
+      endpoints: new Map([
+        ["photo", endpoint(11, 2)],
+        ["title", endpoint(12)],
+      ]),
+    });
+    expect(state.session?.phase).toBe("restoring");
+    expect(state.session?.active).toBe(false);
+    expect(state.session?.failure?.code).toBe("invalidated");
+  });
+
+  it("fails cleanly on native capture errors and has bounded restoration", () => {
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: session(),
+    });
+    state = event(state, 0, "capture-failed", { reason: "snapshot failed" });
+    expect(state.session?.phase).toBe("restoring");
+    expect(state.session?.failure).toMatchObject({
+      code: "capture-failed",
+      elementId: "photo",
+      nativeReason: "snapshot failed",
+    });
+
+    const originalFailure = state.session?.failure;
+    state = reduce(state, {
+      type: "force-complete",
+      sessionId: 11,
+      failure: {
+        code: "restoration-timeout",
+        message: "restore timed out",
+      },
+    });
+    expect(state.session?.phase).toBe("complete");
+    expect(state.session?.failure).toBe(originalFailure);
+  });
+
+  it("only applies a deadline to the phase that scheduled it", () => {
+    const started = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: session(),
+    });
+    const timeout: SharedTransitionFailure = {
+      code: "source-timeout",
+      message: "source timed out",
+    };
+    const stale = reduce(started, {
+      type: "fail",
+      sessionId: 11,
+      expectedPhase: "waiting-destination",
+      failure: timeout,
+    });
+    expect(stale).toBe(started);
+    const failed = reduce(started, {
+      type: "fail",
+      sessionId: 11,
+      expectedPhase: "capturing-source",
+      failure: timeout,
+    });
+    expect(failed.session?.phase).toBe("restoring");
+  });
+
+  it("rejects duplicate transition, source, and destination ids", () => {
+    expect(() => normalizeTransitionElements(["photo", "photo"])).toThrow(
+      "Duplicate transition id"
+    );
+    expect(() =>
+      normalizeTransitionElements([
+        { id: "photo", fromId: "shared" },
+        { id: "title", fromId: "shared" },
+      ])
+    ).toThrow("Duplicate source element id");
+    expect(() =>
+      normalizeTransitionElements([
+        { id: "photo", toId: "shared" },
+        { id: "title", toId: "shared" },
+      ])
+    ).toThrow("Duplicate destination element id");
+  });
+
+  it("claims no more than one navigation callback", () => {
+    const action = jest.fn();
+    const fallback = jest.fn();
+    const gate = new NavigationGate(action, fallback);
+    const claim = gate.claim(true);
+    claim?.callback();
+    expect(claim?.dispatch).toBe("fallback");
+    expect(gate.claim(false)).toBeNull();
+    expect(action).not.toHaveBeenCalled();
+    expect(fallback).toHaveBeenCalledTimes(1);
+  });
+});

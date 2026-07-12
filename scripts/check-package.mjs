@@ -4,15 +4,37 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const manifest = JSON.parse(readFileSync("package.json", "utf8"));
+
+function strings(value) {
+  if (typeof value === "string") return [value];
+  if (!value || typeof value !== "object") return [];
+  return Object.values(value).flatMap(strings);
+}
+
 const exportPaths = [
-  manifest.exports?.["."]?.default,
-  manifest.exports?.["."]?.types,
-  manifest.exports?.["."]?.["react-native"],
-  manifest.exports?.["./js-stack"]?.default,
-  manifest.exports?.["./js-stack"]?.types,
-  manifest.exports?.["./js-stack"]?.["react-native"],
-  manifest.exports?.["./package.json"],
-].map((path) => path?.replace(/^\.\//, ""));
+  ...new Set(
+    strings(manifest.exports).map((path) => path.replace(/^\.\//, ""))
+  ),
+];
+
+for (const section of [
+  "dependencies",
+  "devDependencies",
+  "optionalDependencies",
+  "peerDependencies",
+]) {
+  for (const [name, range] of Object.entries(manifest[section] ?? {})) {
+    if (
+      /^(?:file|link|portal):/i.test(range) ||
+      range.startsWith("/") ||
+      /^[A-Za-z]:[\\/]/.test(range)
+    ) {
+      throw new Error(
+        `Package manifest contains a local dependency: ${name}@${range}`
+      );
+    }
+  }
+}
 
 for (const path of exportPaths) {
   if (!path || !existsSync(path)) {
@@ -38,14 +60,23 @@ try {
 const packedFiles = new Set(
   JSON.parse(output)[0].files.map((file) => file.path)
 );
-for (const path of [...exportPaths, "README.md", "LICENSE.md"]) {
+for (const path of [
+  ...exportPaths,
+  "README.md",
+  "LICENSE.md",
+  "docs/NATIVE_STACK.md",
+]) {
   if (!packedFiles.has(path)) {
     throw new Error(`Package tarball is missing: ${path}`);
   }
 }
 
-for (const forbidden of [".yarn/install-state.gz", "yarn.lock"]) {
-  if (packedFiles.has(forbidden)) {
+for (const forbidden of [
+  ".yarn/install-state.gz",
+  "yarn.lock",
+  "src/__tests__/",
+]) {
+  if ([...packedFiles].some((path) => path.startsWith(forbidden))) {
     throw new Error(`Package tarball contains development state: ${forbidden}`);
   }
 }
