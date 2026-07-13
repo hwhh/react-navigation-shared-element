@@ -397,12 +397,16 @@ export function SharedTransitionProvider({
     if (session.phase !== "ready" || motionStarted.current === session.id) {
       return;
     }
-    motionStarted.current = session.id;
-    dispatch({ type: "start-motion", sessionId: session.id });
+    // A worklet closure may only contain shareable values. The session also
+    // owns Fabric host elements, so capture the scalar fields before creating
+    // the completion worklet instead of closing over the session object.
+    const { id: sessionId, duration } = session;
+    motionStarted.current = sessionId;
+    dispatch({ type: "start-motion", sessionId });
     progress.value = withTiming(
       1,
       {
-        duration: session.duration,
+        duration,
         easing: Easing.bezier(0.22, 1, 0.36, 1),
         reduceMotion:
           reducedMotion === "always"
@@ -413,7 +417,7 @@ export function SharedTransitionProvider({
       },
       (finished) => {
         "worklet";
-        if (finished) runOnJS(finishMotion)(session.id);
+        if (finished) runOnJS(finishMotion)(sessionId);
       }
     );
   }, [finishMotion, invokeNavigation, progress, reducedMotion, session]);
