@@ -213,6 +213,49 @@ describe("native-stack shared transition state machine", () => {
     expect(lateDestination).toBe(state);
   });
 
+  it("keeps real destinations generation-tracked after a sibling degrades", () => {
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: session("close"),
+    });
+    state = event(state, 0, "start-ready");
+    state = event(state, 1, "start-ready");
+    state = reduce(state, {
+      type: "navigation-dispatched",
+      sessionId: 11,
+      dispatch: "action",
+    });
+    state = reduce(state, {
+      type: "sync-destination",
+      sessionId: 11,
+      endpoints: new Map([
+        ["photo", endpoint(11)],
+        ["title", null],
+      ]),
+    });
+    state = event(state, 0, "ready");
+    state = reduce(state, {
+      type: "degrade-missing-destination",
+      sessionId: 11,
+    });
+    expect(state.session).toMatchObject({ phase: "ready", degraded: true });
+
+    state = reduce(state, {
+      type: "sync-destination",
+      sessionId: 11,
+      endpoints: new Map([
+        ["photo", endpoint(11, 2)],
+        ["title", endpoint(12)],
+      ]),
+    });
+
+    expect(state.session).toMatchObject({
+      phase: "restoring",
+      failure: { code: "invalidated" },
+    });
+    expect(state.session?.elements[1].end).toBeNull();
+  });
+
   it("ignores stale lifecycle callbacks with a recycled tag generation", () => {
     const started = reduce(initialSharedTransitionState, {
       type: "begin",

@@ -330,7 +330,6 @@ export function SharedTransitionProvider({
   React.useEffect(() => {
     if (
       !session ||
-      session.degraded ||
       session.phase === "restoring" ||
       session.phase === "complete"
     ) {
@@ -346,13 +345,7 @@ export function SharedTransitionProvider({
         "destination"
       ),
     });
-  }, [
-    registryVersion,
-    session?.degraded,
-    session?.id,
-    session?.phase,
-    session?.toRoute,
-  ]);
+  }, [registryVersion, session?.id, session?.phase, session?.toRoute]);
 
   const invokeNavigation = React.useCallback(
     (sessionId: number, preferFallback: boolean) => {

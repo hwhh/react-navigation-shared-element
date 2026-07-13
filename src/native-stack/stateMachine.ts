@@ -277,10 +277,14 @@ export function sharedTransitionReducer(
   if (!session || action.sessionId !== session.id) return state;
 
   if (action.type === "sync-destination") {
-    if (session.degraded) return state;
     let changed = false;
     const elements = session.elements.map((element) => {
       const end = action.endpoints.get(element.config.id) ?? null;
+      // A source-only close target is frozen once its remount grace expires,
+      // but other real destinations must remain generation-tracked through
+      // readiness and motion. A session-wide sync stop would let one missing
+      // target disable stale-node protection for every sibling element.
+      if (session.degraded && !element.end && element.ready) return element;
       if (sameEndpoint(element.end, end)) return element;
       changed = true;
       return {
