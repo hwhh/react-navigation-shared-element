@@ -148,7 +148,7 @@ describe("native-stack shared transition state machine", () => {
     expect(state).toEqual(initialSharedTransitionState);
   });
 
-  it("captures every close source before navigation, then starts atomically", () => {
+  it("retains a mounted close source through motion and dispatches pop at p=1", () => {
     let state = reduce(initialSharedTransitionState, {
       type: "begin",
       session: session("close", true),
@@ -156,39 +156,68 @@ describe("native-stack shared transition state machine", () => {
     state = event(state, 0, "ready");
     expect(state.session?.phase).toBe("capturing-source");
     state = event(state, 1, "ready");
-    expect(state.session?.phase).toBe("source-ready");
-
-    const beforeNavigation = reduce(state, {
-      type: "start-motion",
-      sessionId: 11,
+    expect(state.session).toMatchObject({
+      phase: "ready",
+      navigation: "deferred",
     });
-    expect(beforeNavigation).toBe(state);
+
+    state = reduce(state, { type: "start-motion", sessionId: 11 });
+    expect(state.session?.phase).toBe("animating");
 
     state = reduce(state, {
       type: "navigation-dispatched",
       sessionId: 11,
       dispatch: "action",
     });
-    expect(state.session?.phase).toBe("ready");
-    state = reduce(state, { type: "start-motion", sessionId: 11 });
-    expect(state.session?.phase).toBe("animating");
+    expect(state.session).toMatchObject({
+      phase: "animating",
+      navigation: "action",
+    });
+    state = reduce(state, { type: "finish-motion", sessionId: 11 });
+    expect(state.session?.phase).toBe("restoring");
   });
 
-  it("degrades only missing close targets after navigation", () => {
+  it("keeps close deferred if a retained target detaches before readiness", () => {
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: session("close", true),
+    });
+    expect(state.session?.navigation).toBe("deferred");
+
+    state = reduce(state, {
+      type: "sync-destination",
+      sessionId: 11,
+      endpoints: new Map([
+        ["photo", endpoint(11)],
+        ["title", null],
+      ]),
+    });
+    expect(state.session?.navigation).toBe("deferred");
+
+    state = event(state, 0, "ready");
+    state = event(state, 1, "start-ready");
+    expect(state.session?.phase).toBe("waiting-destination");
+
+    state = reduce(state, {
+      type: "degrade-missing-destination",
+      sessionId: 11,
+    });
+    expect(state.session).toMatchObject({
+      phase: "ready",
+      navigation: "deferred",
+      degraded: true,
+    });
+  });
+
+  it("degrades only missing close targets while retaining the source route", () => {
     let state = reduce(initialSharedTransitionState, {
       type: "begin",
       session: session("close"),
     });
     state = event(state, 0, "start-ready");
     state = event(state, 1, "start-ready");
-    expect(state.session?.phase).toBe("source-ready");
-
-    state = reduce(state, {
-      type: "navigation-dispatched",
-      sessionId: 11,
-      dispatch: "action",
-    });
     expect(state.session?.phase).toBe("waiting-destination");
+    expect(state.session?.navigation).toBe("deferred");
 
     state = reduce(state, {
       type: "degrade-missing-destination",

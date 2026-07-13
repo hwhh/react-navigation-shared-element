@@ -36,7 +36,7 @@ export type SessionElement = Readonly<{
   restored: boolean;
 }>;
 
-export type NavigationDispatch = "pending" | "action" | "fallback";
+export type NavigationDispatch = "pending" | "deferred" | "action" | "fallback";
 
 export type SharedTransitionSession = Readonly<{
   id: number;
@@ -72,7 +72,7 @@ export type SharedTransitionAction =
   | {
       type: "navigation-dispatched";
       sessionId: number;
-      dispatch: Exclude<NavigationDispatch, "pending">;
+      dispatch: Extract<NavigationDispatch, "action" | "fallback">;
     }
   | { type: "start-motion"; sessionId: number }
   | { type: "degrade-missing-destination"; sessionId: number }
@@ -243,7 +243,11 @@ export function createSharedTransitionSession(input: {
     toRoute: input.toRoute,
     duration: input.duration,
     phase: "capturing-source",
-    navigation: "pending",
+    // A transparent-modal close keeps its source route mounted through the
+    // flight and pops only at p=1. Missing virtualized targets resolve behind
+    // that opaque source during the bounded grace period, then degrade without
+    // ever exposing an uncaptured endpoint.
+    navigation: input.direction === "close" ? "deferred" : "pending",
     active: true,
     degraded: false,
     failure: null,
@@ -380,7 +384,9 @@ export function sharedTransitionReducer(
   }
 
   if (action.type === "navigation-dispatched") {
-    if (session.navigation !== "pending") return state;
+    if (session.navigation !== "pending" && session.navigation !== "deferred") {
+      return state;
+    }
     return {
       session: deriveReadiness({
         ...session,

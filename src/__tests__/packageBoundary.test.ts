@@ -82,12 +82,14 @@ describe("package boundary", () => {
     }
   });
 
-  it("conceals a pending semantic destination during the owned transition", () => {
+  it("gives endpoint visibility to native and route composition to Reanimated", () => {
     const components = readFileSync("src/native-stack/components.tsx", "utf8");
 
-    expect(components).toContain(
-      "style={[style, shouldConceal(routeId, id) && styles.concealed]}"
-    );
-    expect(components).not.toContain("enabled && shouldConceal(routeId, id)");
+    expect(components).toContain("useAnimatedStyle");
+    expect(components).toContain('role === "entering"');
+    expect(components).toContain('role === "exiting"');
+    expect(components).toContain("style={style}");
+    expect(components).not.toContain("shouldConceal");
+    expect(components).not.toContain("styles.concealed");
   });
 });

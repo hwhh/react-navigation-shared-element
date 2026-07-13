@@ -1,5 +1,6 @@
 import * as React from "react";
 import { StyleSheet, type StyleProp, type ViewStyle } from "react-native";
+import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import {
   SharedElement as PrimitiveSharedElement,
   type SharedElementNode,
@@ -23,7 +24,14 @@ export function SharedTransitionScene({
   style,
   children,
 }: SharedTransitionSceneProps) {
-  const { registerScene } = useCoordinator();
+  const { progress, registerScene, sceneRole } = useCoordinator();
+  const role = sceneRole(routeKey);
+  const motionStyle = useAnimatedStyle(() => {
+    const position = Math.max(0, Math.min(1, progress.value));
+    if (role === "entering") return { opacity: position };
+    if (role === "exiting") return { opacity: 1 - position };
+    return { opacity: 1 };
+  }, [role]);
   const owner = React.useRef<RegistrationOwner>({});
   const onNode = React.useCallback(
     (node: SharedElementNode | null) =>
@@ -37,8 +45,10 @@ export function SharedTransitionScene({
 
   return (
     <SceneContext.Provider value={routeKey}>
-      <PrimitiveSharedElement onNode={onNode} style={[styles.fill, style]}>
-        {children}
+      <PrimitiveSharedElement onNode={onNode} style={styles.fill}>
+        <Animated.View style={[styles.fill, style, motionStyle]}>
+          {children}
+        </Animated.View>
       </PrimitiveSharedElement>
     </SceneContext.Provider>
   );
@@ -62,7 +72,7 @@ export function SharedElement({
   ...props
 }: SharedElementProps) {
   const routeId = React.useContext(SceneContext);
-  const { registerElement, shouldConceal } = useCoordinator();
+  const { registerElement } = useCoordinator();
   if (!routeId) {
     throw new Error(
       "SharedElement must be rendered inside SharedTransitionScene"
@@ -80,11 +90,7 @@ export function SharedElement({
   );
 
   return (
-    <PrimitiveSharedElement
-      {...props}
-      onNode={onNode}
-      style={[style, shouldConceal(routeId, id) && styles.concealed]}
-    >
+    <PrimitiveSharedElement {...props} onNode={onNode} style={style}>
       {children}
     </PrimitiveSharedElement>
   );
@@ -106,5 +112,4 @@ export const Scene = SharedTransitionScene;
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  concealed: { opacity: 0 },
 });

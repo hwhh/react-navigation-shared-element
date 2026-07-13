@@ -29,11 +29,11 @@ Porting to v7/v8 required reworking the internal route state machine because Rea
 lifecycle: **`focus`/`didFocus` now fire _before_ `transitionStart`** (in v6 the order was reversed). This is handled
 internally (`focusedRoute` / `prevFocusedRoute`); consumers don't need to do anything.
 
-| Version                   | React Navigation                 | Stack                              | Comments                                                                                                                                                          |
-| ------------------------- | -------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`./native-stack`**      | App-owned React Navigation 7 / 8 | Native stack                       | Fabric lifecycle coordinator; one Reanimated 4 clock; navigator animation must be disabled for coordinated routes.                                                |
-| **this fork (4.0.0-rc.1)** | **7 & 8**                       | JS `@react-navigation/stack` v7/v8 | New Architecture (Fabric). Requires the transform-free Android interpolator — see [GOTCHA #1](#gotcha-1-android-must-use-a-transform-free-cardstyleinterpolator). |
-| 3.x (upstream)            | 4, 5 & 6                         | JS stack                           | Historical upstream line; React Navigation 4 is intentionally outside this RN 0.86 Fabric fork.                                                                  |
+| Version                    | React Navigation                 | Stack                              | Comments                                                                                                                                                          |
+| -------------------------- | -------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`./native-stack`**       | App-owned React Navigation 7 / 8 | Native stack                       | Fabric lifecycle coordinator; one Reanimated 4 clock; coordinated destinations use `transparentModal` with navigator animation disabled.                          |
+| **this fork (4.0.0-rc.1)** | **7 & 8**                        | JS `@react-navigation/stack` v7/v8 | New Architecture (Fabric). Requires the transform-free Android interpolator — see [GOTCHA #1](#gotcha-1-android-must-use-a-transform-free-cardstyleinterpolator). |
+| 3.x (upstream)             | 4, 5 & 6                         | JS stack                           | Historical upstream line; React Navigation 4 is intentionally outside this RN 0.86 Fabric fork.                                                                   |
 
 ## Requirements
 
@@ -65,23 +65,24 @@ yarn add react-native-reanimated react-native-worklets
 Peer requirements are entry-point specific. JS-stack-only peers are marked optional at the package level so native-stack
 consumers do not install a second navigator:
 
-| Peer                             | Range                   | Notes                                                              |
-| -------------------------------- | ----------------------- | ------------------------------------------------------------------ |
-| `@react-navigation/native`       | 7 / 8                   | Required by `./js-stack`; the native-stack app owns its navigator. |
-| `@react-navigation/stack`        | 7 / 8                   | Required only by `./js-stack`.                                     |
-| `react-native-shared-element`    | `0.9.0-rc0-fabric.3`     | Exact Fabric lifecycle/capture protocol required by this release.  |
-| `react-native-gesture-handler`   | `>=2.28`                | Required only by `./js-stack`; Expo 57's 2.32 line is supported.   |
-| `react-native-safe-area-context` | `>=5.5`                 | Required only by `./js-stack`.                                     |
-| `react-native-screens`           | `>=4.25 <5`             | Required only by `./js-stack`.                                     |
-| `react` / `react-native`         | RN 0.86                 | New Architecture.                                                  |
-| `react-native-reanimated`        | 4.5+                    | Required only by `./native-stack`.                                 |
-| `react-native-worklets`          | 0.10+                   | Required only by `./native-stack`.                                 |
+| Peer                             | Range                | Notes                                                              |
+| -------------------------------- | -------------------- | ------------------------------------------------------------------ |
+| `@react-navigation/native`       | 7 / 8                | Required by `./js-stack`; the native-stack app owns its navigator. |
+| `@react-navigation/stack`        | 7 / 8                | Required only by `./js-stack`.                                     |
+| `react-native-shared-element`    | `0.9.0-rc0-fabric.3` | Exact Fabric lifecycle/capture protocol required by this release.  |
+| `react-native-gesture-handler`   | `>=2.28`             | Required only by `./js-stack`; Expo 57's 2.32 line is supported.   |
+| `react-native-safe-area-context` | `>=5.5`              | Required only by `./js-stack`.                                     |
+| `react-native-screens`           | `>=4.25 <5`          | Required only by `./js-stack`.                                     |
+| `react` / `react-native`         | RN 0.86              | New Architecture.                                                  |
+| `react-native-reanimated`        | 4.5+                 | Required only by `./native-stack`.                                 |
+| `react-native-worklets`          | 0.10+                | Required only by `./native-stack`.                                 |
 
 ## Native-stack usage
 
 The coordinator exposes `Provider`, `Scene`, `SharedElement`, and `useSharedTransition`. It captures every source before
 dispatching an open, waits for every generation-matched destination, and drives all elements from one Reanimated shared
-value. Navigation remains app-owned; the package never creates a navigator or dispatches an action twice.
+value. `Scene` drives the route cross-fade from that same clock, and a retained close route is popped only after the
+shared elements land. Navigation remains app-owned; the package never creates a navigator or dispatches an action twice.
 
 ```tsx
 import {
@@ -299,13 +300,13 @@ Defined on the destination `Screen` (preferred) or as a static on the component.
 Return `undefined` (evaluation falls through to the other screen) or an array of ids / config objects. A bare string
 `'myid'` is shorthand for `{ id: 'myid' }`.
 
-| Field       | Type                                    | Description                               |
-| ----------- | --------------------------------------- | ----------------------------------------- |
-| `id`        | `string`                                | Matches the `<SharedElement>` `id`.       |
-| `otherId`   | `string`                                | Optional matching id on the other screen. |
-| `animation` | `move` \| `fade` \| `fade-in` \| `fade-out` | Transition type (default `move`).    |
-| `resize`    | `auto` \| `stretch` \| `clip` \| `none` | Resize behavior (default `auto`).         |
-| `align`     | `auto` \| `left-top` \| `…`             | Align behavior (default `auto`).          |
+| Field       | Type                                        | Description                               |
+| ----------- | ------------------------------------------- | ----------------------------------------- |
+| `id`        | `string`                                    | Matches the `<SharedElement>` `id`.       |
+| `otherId`   | `string`                                    | Optional matching id on the other screen. |
+| `animation` | `move` \| `fade` \| `fade-in` \| `fade-out` | Transition type (default `move`).         |
+| `resize`    | `auto` \| `stretch` \| `clip` \| `none`     | Resize behavior (default `auto`).         |
+| `align`     | `auto` \| `left-top` \| `…`                 | Align behavior (default `auto`).          |
 
 ```jsx
 <Stack.Screen

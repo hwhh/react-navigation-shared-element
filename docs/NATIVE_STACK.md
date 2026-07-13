@@ -9,6 +9,7 @@ The division of responsibility is deliberate:
 - `react-native-shared-element` captures, measures, renders, hides, and restores exact native nodes.
 - Reanimated 4 supplies one UI-thread `SharedValue<number>` for every element in a session.
 - This package owns the deterministic capture/readiness/restoration protocol.
+- `Scene` composes the incoming/outgoing route opacity from that same Reanimated clock.
 - Your app owns the navigator and supplies the open or close action.
 
 ## Requirements
@@ -17,7 +18,8 @@ The division of responsibility is deliberate:
 - `react-native-shared-element 0.9.0-rc0-fabric.3` with the exact endpoint lifecycle protocol and `./reanimated` entry point.
 - `react-native-reanimated >=4.5 <5` and `react-native-worklets >=0.10 <1`.
 - A native-stack route whose competing navigator animation and interactive gesture are disabled while this coordinator
-  owns the transition.
+  owns the transition. Coordinated destination screens must use `presentation: "transparentModal"` so native-stack
+  retains the previous route as the compositor backing surface.
 
 This entry point does not import `@react-navigation/stack` or its gesture/safe-area peers. Those optional package peers
 belong only to the root and `./js-stack` legacy adapter.
@@ -30,9 +32,18 @@ belong only to the root and `./js-stack` legacy adapter.
     contentStyle: { backgroundColor: "transparent" },
   }}
 >
-  {/* screens */}
+  <Stack.Screen name="Expenses" component={ExpenseList} />
+  <Stack.Screen
+    name="Expense"
+    component={ExpenseDetail}
+    options={{ presentation: "transparentModal" }}
+  />
 </Stack.Navigator>
 ```
+
+`contentStyle: { backgroundColor: "transparent" }` alone is not sufficient. Without `transparentModal`, native-stack
+may remove or cover the source route before the shared overlay is ready, exposing an unpainted frame. `Scene` owns the
+route cross-fade; keep each screen's real background on the `Scene` style (or one of its descendants).
 
 Interactive native-stack swipe progress is not exposed to this coordinator. Use an app-owned close control for a
 coordinated transition; leave the native gesture enabled only on routes where a normal native-stack transition is
@@ -60,10 +71,18 @@ export function App() {
     <Provider>
       <NavigationContainer>
         <Stack.Navigator
-          screenOptions={{ animation: "none", gestureEnabled: false }}
+          screenOptions={{
+            animation: "none",
+            gestureEnabled: false,
+            contentStyle: { backgroundColor: "transparent" },
+          }}
         >
           <Stack.Screen name="Expenses" component={ExpenseList} />
-          <Stack.Screen name="Expense" component={ExpenseDetail} />
+          <Stack.Screen
+            name="Expense"
+            component={ExpenseDetail}
+            options={{ presentation: "transparentModal" }}
+          />
         </Stack.Navigator>
       </NavigationContainer>
     </Provider>
@@ -196,11 +215,12 @@ The protocol is intentionally strict:
 
 1. Snapshot exact source nodes and mount every native transition.
 2. Wait for `start-ready` from every generation-matched source.
-3. Dispatch open or close navigation only after that source barrier.
-4. Track destination mounts after navigation and wait for `ready` from every exact destination.
-5. On close, give detached or virtualized destinations a short remount window. A target that still does not exist becomes
-   a source-only fade-out; ready targets continue their configured transition in the same session.
-6. Start every element from the same Reanimated shared value.
+3. On open, dispatch navigation only after that source barrier. On a normal close, retain the transparent-modal source
+   and defer the pop until the shared clock reaches `1`.
+4. Track destination mounts and wait for `ready` from every exact destination.
+5. On close, give detached or virtualized destinations a short remount window behind the still-opaque source route. A
+   target that still does not exist becomes a source-only fade-out; ready targets continue their configured transition.
+6. Start every element and the route scene handoff from the same Reanimated shared value.
 7. Set every transition inactive in one state change, then wait for every `restored` event before unlocking.
 
 Native lifecycle callbacks include `nodeHandle`, `surfaceId`, and `mountGeneration`. A callback from a recycled tag or a

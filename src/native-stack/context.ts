@@ -1,4 +1,5 @@
 import * as React from "react";
+import type { SharedValue } from "react-native-reanimated";
 import type { SharedElementNode } from "react-native-shared-element";
 
 import type { CancelDeferredCallback } from "./idleQueue";
@@ -24,11 +25,18 @@ export type CoordinatorContextValue = {
     owner: RegistrationOwner,
     node: SharedElementNode | null
   ) => void;
-  shouldConceal: (routeId: string, elementId: string) => boolean;
+  progress: SharedValue<number>;
+  sceneRole: (routeId: string) => SharedTransitionSceneRole;
   phase: SharedTransitionPhase;
   direction: SharedTransitionDirection | null;
   failure: SharedTransitionFailure | null;
 };
+
+export type SharedTransitionSceneRole =
+  | "entering"
+  | "exiting"
+  | "background"
+  | null;
 
 export type SharedTransitionController = Pick<
   CoordinatorContextValue,

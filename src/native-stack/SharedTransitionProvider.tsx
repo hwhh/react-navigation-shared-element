@@ -390,9 +390,16 @@ export function SharedTransitionProvider({
     [reportFailure]
   );
 
-  const finishMotion = React.useCallback((sessionId: number) => {
-    dispatch({ type: "finish-motion", sessionId });
-  }, []);
+  const finishMotion = React.useCallback(
+    (sessionId: number) => {
+      // A normal close retains its transparent-modal source until the shared
+      // flight reaches p=1. Dispatching the pop in this same React turn as
+      // native restoration prevents either route from flashing between them.
+      invokeNavigation(sessionId, false);
+      dispatch({ type: "finish-motion", sessionId });
+    },
+    [invokeNavigation]
+  );
 
   React.useEffect(() => {
     if (!session) return;
@@ -431,7 +438,6 @@ export function SharedTransitionProvider({
   const hasMissingCloseDestination =
     session?.direction === "close" &&
     session.phase === "waiting-destination" &&
-    session.navigation !== "pending" &&
     session.elements.some((element) => !element.end);
 
   React.useEffect(() => {
@@ -530,20 +536,16 @@ export function SharedTransitionProvider({
     [idleCallbacks, progress]
   );
 
-  const shouldConceal = React.useCallback(
-    (routeId: string, elementId: string) => {
-      if (
-        !session?.active ||
-        routeId !== session.toRoute ||
-        session.phase === "restoring" ||
-        session.phase === "complete"
-      ) {
-        return false;
+  const sceneRole = React.useCallback(
+    (routeId: string) => {
+      if (!session) return null;
+      if (routeId === session.fromRoute) {
+        return session.direction === "close" ? "exiting" : "background";
       }
-      const element = session.elements.find(
-        (candidate) => candidate.config.toId === elementId
-      );
-      return !!element && !element.ready;
+      if (routeId === session.toRoute) {
+        return session.direction === "open" ? "entering" : "background";
+      }
+      return null;
     },
     [session]
   );
@@ -552,9 +554,10 @@ export function SharedTransitionProvider({
     () => ({
       begin,
       deferUntilIdle,
+      progress,
       registerScene,
       registerElement,
-      shouldConceal,
+      sceneRole,
       phase: session?.phase ?? "idle",
       direction: session?.direction ?? null,
       failure: session?.failure ?? null,
@@ -562,12 +565,13 @@ export function SharedTransitionProvider({
     [
       begin,
       deferUntilIdle,
+      progress,
       registerElement,
       registerScene,
+      sceneRole,
       session?.direction,
       session?.failure,
       session?.phase,
-      shouldConceal,
     ]
   );
 
