@@ -33,4 +33,15 @@ describe("IdleCallbackQueue", () => {
     expect(afterFailure).toHaveBeenCalledTimes(1);
     expect(() => queue.flush()).not.toThrow();
   });
+
+  it("owns duplicate callback registrations independently", () => {
+    const queue = new IdleCallbackQueue();
+    const callback = jest.fn();
+    const cancelFirst = queue.schedule(callback, false);
+    queue.schedule(callback, false);
+
+    cancelFirst();
+    queue.flush();
+    expect(callback).toHaveBeenCalledTimes(1);
+  });
 });

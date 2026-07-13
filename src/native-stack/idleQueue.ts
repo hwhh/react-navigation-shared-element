@@ -1,5 +1,10 @@
 export type CancelDeferredCallback = () => void;
 
+type DeferredCallback = {
+  callback: () => void;
+  cancelled: boolean;
+};
+
 /**
  * Small ownership queue for work that must not publish while native endpoints
  * are captured, animated, or restored. It is independent of React render timing:
@@ -7,7 +12,7 @@ export type CancelDeferredCallback = () => void;
  * now, and a committed idle render flushes the deferred callbacks.
  */
 export class IdleCallbackQueue {
-  private readonly callbacks = new Set<() => void>();
+  private readonly callbacks = new Set<DeferredCallback>();
 
   schedule(
     callback: () => void,
@@ -17,8 +22,12 @@ export class IdleCallbackQueue {
       callback();
       return () => undefined;
     }
-    this.callbacks.add(callback);
-    return () => this.callbacks.delete(callback);
+    const deferred: DeferredCallback = { callback, cancelled: false };
+    this.callbacks.add(deferred);
+    return () => {
+      deferred.cancelled = true;
+      this.callbacks.delete(deferred);
+    };
   }
 
   flush() {
@@ -26,7 +35,8 @@ export class IdleCallbackQueue {
     this.callbacks.clear();
     let firstError: unknown;
     let hasError = false;
-    for (const callback of callbacks) {
+    for (const { callback, cancelled } of callbacks) {
+      if (cancelled) continue;
       try {
         callback();
       } catch (error) {
