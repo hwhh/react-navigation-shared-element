@@ -13,6 +13,7 @@ import { type SharedElementNode } from "react-native-shared-element";
 import { ReanimatedSharedElementTransition } from "react-native-shared-element/reanimated";
 
 import { CoordinatorContext, type CoordinatorContextValue } from "./context";
+import { IdleCallbackQueue } from "./idleQueue";
 import { immediateNavigationCallback, NavigationGate } from "./navigationGate";
 import {
   SharedElementRegistry,
@@ -174,6 +175,7 @@ export function SharedTransitionProvider({
   const nextSessionId = React.useRef(1);
   const nextTransitionId = React.useRef(1);
   const motionStarted = React.useRef<number | null>(null);
+  const [idleCallbacks] = React.useState(() => new IdleCallbackQueue());
   const progress = useSharedValue(0);
   const shouldReduceMotion = useSystemReducedMotion(reducedMotion);
   const onFailureRef = React.useRef(onFailure);
@@ -213,9 +215,10 @@ export function SharedTransitionProvider({
         });
       } finally {
         locked.current = false;
+        idleCallbacks.flush();
       }
     },
-    [reportFailure]
+    [idleCallbacks, reportFailure]
   );
 
   const begin = React.useCallback(
@@ -325,6 +328,10 @@ export function SharedTransitionProvider({
       node: SharedElementNode | null
     ) => registry.current?.registerElement(routeId, elementId, owner, node),
     []
+  );
+  const deferUntilIdle = React.useCallback(
+    (callback: () => void) => idleCallbacks.schedule(callback, !locked.current),
+    [idleCallbacks]
   );
 
   React.useEffect(() => {
@@ -509,13 +516,18 @@ export function SharedTransitionProvider({
     motionStarted.current = null;
   }, [session]);
 
+  React.useEffect(() => {
+    if (!session) idleCallbacks.flush();
+  }, [idleCallbacks, session]);
+
   React.useEffect(
     () => () => {
       cancelAnimation(progress);
       locked.current = false;
       callbacks.current = null;
+      idleCallbacks.clear();
     },
-    [progress]
+    [idleCallbacks, progress]
   );
 
   const shouldConceal = React.useCallback(
@@ -539,6 +551,7 @@ export function SharedTransitionProvider({
   const context = React.useMemo<CoordinatorContextValue>(
     () => ({
       begin,
+      deferUntilIdle,
       registerScene,
       registerElement,
       shouldConceal,
@@ -548,6 +561,7 @@ export function SharedTransitionProvider({
     }),
     [
       begin,
+      deferUntilIdle,
       registerElement,
       registerScene,
       session?.direction,

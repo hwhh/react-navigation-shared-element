@@ -1,6 +1,7 @@
 import * as React from "react";
 import type { SharedElementNode } from "react-native-shared-element";
 
+import type { CancelDeferredCallback } from "./idleQueue";
 import type { RegistrationOwner } from "./registry";
 import type {
   SharedTransitionDirection,
@@ -11,6 +12,7 @@ import type {
 
 export type CoordinatorContextValue = {
   begin: (request: SharedTransitionRequest) => boolean;
+  deferUntilIdle: (callback: () => void) => CancelDeferredCallback;
   registerScene: (
     routeId: string,
     owner: RegistrationOwner,
@@ -30,7 +32,7 @@ export type CoordinatorContextValue = {
 
 export type SharedTransitionController = Pick<
   CoordinatorContextValue,
-  "begin" | "phase" | "direction" | "failure"
+  "begin" | "deferUntilIdle" | "phase" | "direction" | "failure"
 > & {
   isRunning: boolean;
 };

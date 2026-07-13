@@ -229,6 +229,12 @@ occurred, and eventually clears the session even if native restoration events ne
 Use `onFailure` for telemetry. `useSharedTransition()` also exposes the current `failure`, `phase`, `direction`, and
 `isRunning` values.
 
+Async route data that would replace pixels or editor state can use
+`deferUntilIdle(callback)`. It checks the coordinator's synchronous ownership
+lock, so a promise that resolves before React publishes the busy render is still
+deferred until native restoration and the committed idle render. The returned
+function cancels a queued callback during unmount or request supersession.
+
 ```tsx
 <Provider onFailure={(failure) => reportTransitionFailure(failure)}>
   {/* navigation */}

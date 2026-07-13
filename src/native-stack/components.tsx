@@ -91,9 +91,10 @@ export function SharedElement({
 }
 
 export function useSharedTransition(): SharedTransitionController {
-  const { begin, phase, direction, failure } = useCoordinator();
+  const { begin, deferUntilIdle, phase, direction, failure } = useCoordinator();
   return {
     begin,
+    deferUntilIdle,
     phase,
     direction,
     failure,
