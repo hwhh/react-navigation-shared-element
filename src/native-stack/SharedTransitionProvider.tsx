@@ -13,7 +13,7 @@ import { type SharedElementNode } from "react-native-shared-element";
 import { ReanimatedSharedElementTransition } from "react-native-shared-element/reanimated";
 
 import { CoordinatorContext, type CoordinatorContextValue } from "./context";
-import { NavigationGate } from "./navigationGate";
+import { immediateNavigationCallback, NavigationGate } from "./navigationGate";
 import {
   SharedElementRegistry,
   type RegistrationOwner,
@@ -193,12 +193,16 @@ export function SharedTransitionProvider({
   const invokeImmediate = React.useCallback(
     (
       request: SharedTransitionRequest,
-      failure: SharedTransitionFailure | null
+      failure: SharedTransitionFailure | null,
+      preferFallback = false
     ) => {
       locked.current = true;
       try {
         if (failure) reportFailure(failure);
-        (failure ? request.fallback ?? request.action : request.action)();
+        immediateNavigationCallback(
+          request,
+          failure != null || preferFallback
+        )();
       } catch (error) {
         reportFailure({
           code: "navigation-error",
@@ -245,7 +249,10 @@ export function SharedTransitionProvider({
       }
 
       if (shouldReduceMotion || duration === 0) {
-        invokeImmediate(request, null);
+        // No overlay will ever run, so let apps use their ordinary route and
+        // navigator options instead of permanently marking the route as a
+        // coordinated one. The app-owned fallback remains optional.
+        invokeImmediate(request, null, true);
         return true;
       }
 
@@ -324,7 +331,6 @@ export function SharedTransitionProvider({
     if (
       !session ||
       session.degraded ||
-      session.phase === "animating" ||
       session.phase === "restoring" ||
       session.phase === "complete"
     ) {
@@ -491,6 +497,15 @@ export function SharedTransitionProvider({
 
   React.useEffect(() => {
     if (session?.phase !== "complete") return;
+    // Make the acceptance lock and public phase change one atomic boundary.
+    // Descendant passive effects observe the next `idle` render before this
+    // provider's later passive effects run, so clearing only after session=null
+    // creates a one-turn window where begin() still rejects an apparently-idle
+    // coordinator (notably a queued hardware-back retry).
+    const current = callbacks.current;
+    if (current?.sessionId === session.id) callbacks.current = null;
+    locked.current = false;
+    motionStarted.current = null;
     dispatch({ type: "clear", sessionId: session.id });
   }, [session]);
 
@@ -552,7 +567,14 @@ export function SharedTransitionProvider({
   return (
     <CoordinatorContext.Provider value={context}>
       <View style={styles.fill}>
-        {children}
+        <View
+          style={styles.fill}
+          pointerEvents={session ? "none" : "auto"}
+          accessibilityElementsHidden={session != null}
+          importantForAccessibility={session ? "no-hide-descendants" : "auto"}
+        >
+          {children}
+        </View>
         {session?.elements.map((element) => (
           <ReanimatedSharedElementTransition
             key={`${session.id}:${element.config.id}`}

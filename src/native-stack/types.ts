@@ -39,7 +39,7 @@ export type SharedTransitionRequest = Readonly<{
   elements: readonly SharedTransitionElement[];
   /** The app-owned navigation dispatch. Called at most once. */
   action: () => void;
-  /** Optional non-animated navigation fallback. Called at most once. */
+  /** Optional ordinary navigation path when no shared overlay runs. Called at most once. */
   fallback?: () => void;
   duration?: number;
 }>;

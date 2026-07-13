@@ -15,8 +15,7 @@ export type SharedTransitionLifecyclePhase =
   | "end-ready"
   | "ready"
   | "restored"
-  | "capture-failed"
-  | "invalidated";
+  | "capture-failed";
 
 export type SharedTransitionLifecycle = Readonly<{
   transitionId: number;
@@ -319,18 +318,15 @@ export function sharedTransitionReducer(
     if (index < 0) return state;
     const current = session.elements[index];
     if (!lifecycleMatches(current, action.event)) return state;
-    if (
-      action.event.phase === "capture-failed" ||
-      action.event.phase === "invalidated"
-    ) {
+    if (action.event.phase === "capture-failed") {
       if (session.phase === "restoring" || session.phase === "complete") {
         return state;
       }
       return {
         session: failure(
           session,
-          action.event.phase,
-          `Native shared element "${current.config.id}" ${action.event.phase}`,
+          "capture-failed",
+          `Native shared element "${current.config.id}" capture-failed`,
           current.config.id,
           action.event.reason
         ),

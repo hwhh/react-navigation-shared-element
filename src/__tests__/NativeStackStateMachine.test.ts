@@ -1,4 +1,7 @@
-import { NavigationGate } from "../native-stack/navigationGate";
+import {
+  immediateNavigationCallback,
+  NavigationGate,
+} from "../native-stack/navigationGate";
 import { nodeIdentity } from "../native-stack/registry";
 import {
   createSharedTransitionSession,
@@ -249,6 +252,37 @@ describe("native-stack shared transition state machine", () => {
     expect(state.session?.failure?.code).toBe("invalidated");
   });
 
+  it("invalidates a destination that is recycled during motion", () => {
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: session("close", true),
+    });
+    state = event(state, 0, "ready");
+    state = event(state, 1, "ready");
+    state = reduce(state, {
+      type: "navigation-dispatched",
+      sessionId: 11,
+      dispatch: "action",
+    });
+    state = reduce(state, { type: "start-motion", sessionId: 11 });
+    expect(state.session?.phase).toBe("animating");
+
+    state = reduce(state, {
+      type: "sync-destination",
+      sessionId: 11,
+      endpoints: new Map([
+        ["photo", null],
+        ["title", endpoint(12)],
+      ]),
+    });
+
+    expect(state.session).toMatchObject({
+      phase: "restoring",
+      active: false,
+      failure: { code: "invalidated" },
+    });
+  });
+
   it("fails cleanly on native capture errors and has bounded restoration", () => {
     let state = reduce(initialSharedTransitionState, {
       type: "begin",
@@ -328,5 +362,17 @@ describe("native-stack shared transition state machine", () => {
     expect(gate.claim(false)).toBeNull();
     expect(action).not.toHaveBeenCalled();
     expect(fallback).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the ordinary fallback route when no overlay will be created", () => {
+    const action = jest.fn();
+    const fallback = jest.fn();
+
+    immediateNavigationCallback({ action, fallback }, true)();
+    expect(fallback).toHaveBeenCalledTimes(1);
+    expect(action).not.toHaveBeenCalled();
+
+    immediateNavigationCallback({ action }, true)();
+    expect(action).toHaveBeenCalledTimes(1);
   });
 });

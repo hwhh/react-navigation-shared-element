@@ -29,7 +29,7 @@ export interface ISharedElementRendererData {
     eventType: SharedElementSceneEventType
   ): void;
   // Optional so implementations that don't manage a scene table (and the
-  // v4 renderer path) remain valid. The concrete renderer implements it and
+  // legacy renderer path) remain valid. The concrete renderer implements it and
   // callers invoke it defensively.
   removeScene?(scene: SharedElementSceneData): void;
   readonly nestingDepth: number;

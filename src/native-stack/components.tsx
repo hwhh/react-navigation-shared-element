@@ -83,7 +83,7 @@ export function SharedElement({
     <PrimitiveSharedElement
       {...props}
       onNode={onNode}
-      style={[style, enabled && shouldConceal(routeId, id) && styles.concealed]}
+      style={[style, shouldConceal(routeId, id) && styles.concealed]}
     >
       {children}
     </PrimitiveSharedElement>

@@ -17,12 +17,36 @@ describe("package boundary", () => {
     expect(manifest.exports["./package.json"]).toBe("./package.json");
   });
 
-  it("keeps the Fabric prerelease range compatible without claiming native-stack", () => {
+  it("releases coordinator ownership before publishing the idle render", () => {
+    const provider = readFileSync(
+      "src/native-stack/SharedTransitionProvider.tsx",
+      "utf8"
+    );
+    const completeBoundary = provider.slice(
+      provider.indexOf('session?.phase !== "complete"'),
+      provider.indexOf(
+        "React.useEffect(() => {\n    if (session || !callbacks.current)"
+      )
+    );
+
+    expect(completeBoundary.indexOf("locked.current = false")).toBeGreaterThan(
+      -1
+    );
+    expect(
+      completeBoundary.indexOf('dispatch({ type: "clear"')
+    ).toBeGreaterThan(completeBoundary.indexOf("locked.current = false"));
+  });
+
+  it("requires the exact Fabric primitive protocol without claiming native-stack", () => {
     expect(manifest.peerDependencies["react-native-shared-element"]).toBe(
-      ">=0.9.0-rc0 <0.10.0"
+      "0.9.0-rc0-fabric.3"
     );
     expect(manifest.devDependencies["react-native-shared-element"]).toBe(
-      ">=0.9.0-rc0 <0.10.0"
+      "0.9.0-rc0-fabric.3"
+    );
+    expect(manifest.version).toBe("4.0.0-rc.1");
+    expect(manifest.repository.url).toContain(
+      "hwhh/react-navigation-shared-element"
     );
     expect(manifest.peerDependencies).toHaveProperty("@react-navigation/stack");
     expect(manifest.peerDependencies).not.toHaveProperty(
@@ -56,5 +80,14 @@ describe("package boundary", () => {
         ])
       );
     }
+  });
+
+  it("conceals a pending semantic destination during the owned transition", () => {
+    const components = readFileSync("src/native-stack/components.tsx", "utf8");
+
+    expect(components).toContain(
+      "style={[style, shouldConceal(routeId, id) && styles.concealed]}"
+    );
+    expect(components).not.toContain("enabled && shouldConceal(routeId, id)");
   });
 });

@@ -14,7 +14,7 @@ The division of responsibility is deliberate:
 ## Requirements
 
 - React Native 0.86 with Fabric enabled.
-- `react-native-shared-element >=0.9.0-rc0 <0.10.0` with the `./reanimated` entry point and lifecycle events.
+- `react-native-shared-element 0.9.0-rc0-fabric.3` with the exact endpoint lifecycle protocol and `./reanimated` entry point.
 - `react-native-reanimated >=4.5 <5` and `react-native-worklets >=0.10 <1`.
 - A native-stack route whose competing navigator animation and interactive gesture are disabled while this coordinator
   owns the transition.
@@ -149,7 +149,8 @@ not dispatch a second navigation action. Every non-busy request is consumed and 
 
 For a consumed request:
 
-- Reduced motion or `duration: 0` dispatches `action` immediately without mounting an overlay.
+- Reduced motion or `duration: 0` dispatches `fallback` immediately when one is supplied, otherwise `action`. No overlay
+  is mounted, so apps can keep their ordinary native route options and accessibility behavior.
 - Invalid configuration or an unavailable source dispatches `fallback`, or `action` when no fallback was supplied.
 - A failure before navigation uses that same fallback rule.
 - A failure after navigation only restores visibility; it never dispatches another callback.
@@ -214,6 +215,10 @@ ownership tokens make late ref cleanup idempotent and prevent an old component f
 System Reduce Motion is the default. The provider listens for accessibility changes and also passes Reanimated's system
 policy to `withTiming`. `reducedMotion="always"` and `reducedMotion="never"` are available for deterministic app policy
 and tests.
+
+While a session owns the provider, its navigation subtree is non-interactive and hidden from accessibility traversal.
+This prevents the native overlay's hidden endpoints—and a transparent screen underneath it—from receiving accidental
+touches. Input is restored only after every native endpoint reports `restored` (or the bounded restoration deadline).
 
 `phaseTimeoutMs` defaults to 2000 ms for source capture and destination readiness. `closeDestinationGraceMs` defaults to
 180 ms; it is the post-navigation window in which a detached close target can remount before only that missing element

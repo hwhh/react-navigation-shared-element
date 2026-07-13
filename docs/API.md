@@ -1,6 +1,6 @@
 # Shared element for React Navigation >= 5.x  <!-- omit in toc -->
 
-Upgrading from 5.0.0-alpha1 or the early 3.0.0 (prerelease) version? Be sure to checkout the [migration guide](./Migration.md)!
+This compatibility API targets React Navigation 7/8's JS stack. React Navigation 4 and the historical `build/v4` entry point are not shipped by the RN 0.86 Fabric fork.
 
 - [Installation](#installation)
 - [Usage](#usage)
@@ -238,6 +238,6 @@ The following fields can be specified in a config item
 | ----------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `id`        | `string`                                | Id that corresponds to the `id` specified in the `<SharedElement>` component                                                                                     |
 | `otherId`   | `string`                                | Optional id that corresponds to the `id` specified in the other screen.                                                                                          |
-| `animation` | `move` \| `fade`                        | Type of animation to perform (default = `move`), [see SharedElementAnimation](https://github.com/IjzerenHein/react-native-shared-element#sharedelementanimation) |
+| `animation` | `move` \| `fade` \| `fade-in` \| `fade-out` | Type of animation to perform (default = `move`), [see SharedElementAnimation](https://github.com/hwhh/react-native-shared-element-fabric#sharedelementanimation) |
 | `resize`    | `auto` \| `stretch` \| `clip` \| `none` | Resize behavior of the transition (default = `auto`), [see SharedElementResize](https://github.com/IjzerenHein/react-native-shared-element#sharedelementresize)  |
-| `align`     | `auto` \| `top-left` \| `...`           | Align behavior of the transition (default = `auto`), [see SharedElementAlign](https://github.com/IjzerenHein/react-native-shared-element#sharedelementalign)     |  |
+| `align`     | `auto` \| `left-top` \| `...`           | Align behavior of the transition (default = `auto`), [see SharedElementAlign](https://github.com/IjzerenHein/react-native-shared-element#sharedelementalign)     |  |

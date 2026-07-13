@@ -2,70 +2,41 @@
 
 This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below the
-`Unreleased` section are inherited from upstream
+`4.0.0-rc.1` section are inherited from upstream
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element).
 
-## [Unreleased] — New Architecture (Fabric) fork
-
-New Architecture (Fabric) fork of the React Navigation JS-stack binding. Proven
-working on Expo SDK 57 / React Native 0.86 / New Architecture, on **both** iOS and
-Android, with the React Navigation **v7/v8** JS `Stack`
-(`createSharedElementStackNavigator`) — the shared element flies, resizes, and
-cross-fades with correct rounded corners.
-
-Public API is unchanged from upstream: `createSharedElementStackNavigator`,
-`<SharedElement>`, and the `sharedElements` static.
+## [4.0.0-rc.1] - 2026-07-11
 
 ### Added
 
-- Support for **@react-navigation v7/v8** — the JS `@react-navigation/stack`
-  (`createSharedElementStackNavigator` wraps it), **not** native-stack.
+- A navigator-neutral `/native-stack` coordinator for app-owned React Navigation
+  7/8 native stacks. It snapshots exact Fabric identities, enforces source and
+  destination readiness barriers, and drives every element in a session from one
+  Reanimated UI-thread clock.
+- Bounded capture, destination, animation, close-remount, and restoration phases
+  with one-shot action/fallback ownership and typed failure telemetry.
+- Atomic input and accessibility gating for the navigation subtree while native
+  endpoint visibility is leased.
+- Explicit `/js-stack` and `/native-stack` package entry points.
 
 ### Changed
 
-- **Route state-machine rework for v7/v8.** React Navigation reordered the
-  lifecycle so `focus`/`didFocus` now fire **before** `transitionStart` on a
-  **push** (v6 fired them in the reverse order). The binding tracks `focusedRoute`
-  / `prevFocusedRoute` internally to drive the transition off the new ordering.
-- **Fixed the reverse (pop/back) flight.** On a **pop**, v7/v8 fire
-  `transitionStart(closing)` **before** the revealed screen's `didFocus` — the
-  opposite of a push. The state machine now detects a "clean pop" (the closing
-  screen is still focused, `focusedRoute === route`) and defers landing the
-  destination until that `didFocus` arrives, so the element **shrinks back** into
-  the list tile instead of hard-cutting. A pop that *interrupts* an in-flight push
-  (focus already moved) still resolves immediately from `focusedRoute` /
-  `prevFocusedRoute`. Covered by `SharedElementRendererData` unit tests (b)/(e).
-- Paired with `react-native-shared-element@0.9.0-rc0` (Fabric primitive).
-- Replaced the deprecated `InteractionManager.runAfterInteractions` didFocus
-  deferral with `requestAnimationFrame` (RN 0.86 deprecated `InteractionManager`).
+- The root remains the upstream-compatible React Navigation JS-stack API. Its
+  route state machine now follows the v7/v8 focus/transition event ordering.
+- React Navigation 4 and the stale `build/v4` surface are no longer shipped.
+- The native-stack coordinator requires the exact
+  `react-native-shared-element@0.9.0-rc0-fabric.3` protocol.
+- Coordinator ownership is released before the public phase becomes idle, so a
+  queued hardware-back action cannot observe an idle-but-locked state.
 
-### Compatibility / requirements
+### Compatibility
 
-- Peers: `@react-navigation/native`, `@react-navigation/stack` **v7/v8** (the JS
-  `Stack`, not native-stack), `react-native-shared-element`,
-  `react-native-gesture-handler >= 3`, `react-native-safe-area-context >= 5.5`,
-  `react-native-screens`.
-- Requires the New Architecture (Fabric); see the primitive's changelog.
-
-### Known issues / gotchas
-
-- **Android: use a transform-free card interpolator.** The JS stack's default
-  (slide) `cardStyleInterpolator` animates a `transform`, which trips RN 0.86
-  Android's synchronous-mount transform-override assert (a debug crash). Supply a
-  transform-free interpolator, e.g.:
-
-  ```js
-  screenOptions={{
-    cardStyleInterpolator: ({ current }) => ({
-      cardStyle: { opacity: current.progress },
-    }),
-  }}
-  ```
-
-  This is also the classic shared-element look — the element flies while the card
-  fades.
-- **iOS transition view sizing.** The native transition view must carry
-  `style={StyleSheet.absoluteFill}` or Fabric sizes it `0x0`.
+- React Native 0.86 Fabric; iOS 16.4+; Android API 24+.
+- Native-stack: Reanimated 4.5+ and Worklets 0.10+.
+- JS-stack: React Navigation 7/8 and a transform-free Android card interpolator.
+- Interactive native-stack swipe progress is not exposed by React Navigation;
+  coordinated routes therefore disable that competing gesture. The JS-stack
+  adapter retains gesture-driven compatibility.
 
 ---
 

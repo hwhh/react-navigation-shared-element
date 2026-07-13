@@ -42,14 +42,14 @@ export default function createSharedElementJSStackNavigator<
 >(options?: { name?: string; debug?: boolean }) {
   // Verify that no other options than 'name' or 'debug' are provided.
   // This might indicate that the user is still using navigation 4 but
-  // didn't change the import to `react-navigation-shared-element/build/v4`.
+  // passed the removed React Navigation 4 route-map signature.
   if (
     options &&
     Object.keys(options).filter((key) => key !== "name" && key !== "debug")
       .length > 0
   ) {
     throw new Error(
-      `Invalid options specified to 'createSharedElementStackNavigator'. If you are using react-navigation 4, please import from 'react-navigation-shared-element/build/v4'`
+      `Invalid options specified to 'createSharedElementStackNavigator'. This Fabric fork supports React Navigation 7/8; the React Navigation 4 route-map API is not shipped.`
     );
   }
 

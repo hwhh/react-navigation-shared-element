@@ -1,12 +1,15 @@
 # react-navigation-shared-element
 
-React Navigation bindings for [`react-native-shared-element`](../rn-shared-element) — shared-element transitions for both app-owned native stacks and the legacy JS Stack Navigator. 💫
+React Navigation bindings for
+[`react-native-shared-element`](https://github.com/hwhh/react-native-shared-element-fabric) —
+shared-element transitions for both app-owned native stacks and the legacy JS Stack Navigator. 💫
 
 This is a **New-Architecture (Fabric)** fork of the original
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element)
 by Hein Rutjes, updated for **React Navigation v7/v8** and **React Native 0.86 / New Architecture**.
 It contains the navigator-neutral native-stack coordinator and the legacy JS-stack binding; their native primitive lives at
-[`../rn-shared-element`](../rn-shared-element) (`react-native-shared-element`, `0.9.0-rc0`).
+[`react-native-shared-element`](https://github.com/hwhh/react-native-shared-element-fabric)
+(`0.9.0-rc0-fabric.3`).
 
 The package has two explicit, non-overlapping entry points:
 
@@ -29,15 +32,16 @@ internally (`focusedRoute` / `prevFocusedRoute`); consumers don't need to do any
 | Version                   | React Navigation                 | Stack                              | Comments                                                                                                                                                          |
 | ------------------------- | -------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **`./native-stack`**      | App-owned React Navigation 7 / 8 | Native stack                       | Fabric lifecycle coordinator; one Reanimated 4 clock; navigator animation must be disabled for coordinated routes.                                                |
-| **this fork (3.1.3, NA)** | **7 & 8**                        | JS `@react-navigation/stack` v7/v8 | New Architecture (Fabric). Requires the transform-free Android interpolator — see [GOTCHA #1](#gotcha-1-android-must-use-a-transform-free-cardstyleinterpolator). |
-| 3.x (upstream)            | 4, 5 & 6                         | JS stack                           | Import from `react-navigation-shared-element/build/v4` for RNav 4.                                                                                                |
+| **this fork (4.0.0-rc.1)** | **7 & 8**                       | JS `@react-navigation/stack` v7/v8 | New Architecture (Fabric). Requires the transform-free Android interpolator — see [GOTCHA #1](#gotcha-1-android-must-use-a-transform-free-cardstyleinterpolator). |
+| 3.x (upstream)            | 4, 5 & 6                         | JS stack                           | Historical upstream line; React Navigation 4 is intentionally outside this RN 0.86 Fabric fork.                                                                  |
 
 ## Requirements
 
-- **React Native 0.86** with the **New Architecture (Fabric)** enabled. The native primitive still compiles on the old
-  arch via `#ifdef`, but the old arch is unsupported on RN 0.86 (it was removed), so treat New Arch as mandatory.
-- **iOS 15.1+**, **C++20** (inherited from the primitive).
-- The native primitive [`react-native-shared-element`](../rn-shared-element) must be installed and building. It uses
+- **React Native 0.86** with the **New Architecture (Fabric)** enabled. Paper is not shipped or supported.
+- **iOS 16.4+**, **C++20** (inherited from the primitive).
+- The native primitive
+  [`react-native-shared-element`](https://github.com/hwhh/react-native-shared-element-fabric)
+  must be installed and building. It uses
   codegen (`codegenConfig` name `RNSharedElementSpec`); its `package.json` `"react-native"` field points at `src` so
   Metro bundles the **typed** codegen spec. Do not ship only the tsc-compiled spec — types get stripped and the Fabric
   view config can't be generated.
@@ -65,10 +69,10 @@ consumers do not install a second navigator:
 | -------------------------------- | ----------------------- | ------------------------------------------------------------------ |
 | `@react-navigation/native`       | 7 / 8                   | Required by `./js-stack`; the native-stack app owns its navigator. |
 | `@react-navigation/stack`        | 7 / 8                   | Required only by `./js-stack`.                                     |
-| `react-native-shared-element`    | `0.9.0-rc0` (this fork) | The native primitive.                                              |
+| `react-native-shared-element`    | `0.9.0-rc0-fabric.3`     | Exact Fabric lifecycle/capture protocol required by this release.  |
 | `react-native-gesture-handler`   | `>=2.28`                | Required only by `./js-stack`; Expo 57's 2.32 line is supported.   |
 | `react-native-safe-area-context` | `>=5.5`                 | Required only by `./js-stack`.                                     |
-| `react-native-screens`           | any recent              | Required only by `./js-stack`.                                     |
+| `react-native-screens`           | `>=4.25 <5`             | Required only by `./js-stack`.                                     |
 | `react` / `react-native`         | RN 0.86                 | New Architecture.                                                  |
 | `react-native-reanimated`        | 4.5+                    | Required only by `./native-stack`.                                 |
 | `react-native-worklets`          | 0.10+                   | Required only by `./native-stack`.                                 |
@@ -236,12 +240,12 @@ React Navigation v7/v8 fire `focus`/`didFocus` **before** `transitionStart` (v6 
 state machine was reworked to track `focusedRoute` / `prevFocusedRoute` around this. Nothing to do as a consumer — just
 know that upgrading the underlying navigator changed the ordering the binding depends on.
 
-### GOTCHA #3 — iOS Fabric source-view resolution & absolute-fill
+### GOTCHA #3 — exact Fabric source identity & absolute-fill
 
-Under Fabric, the binding resolves source views by `UIView.tag`, stamped by `RCTComponentViewRegistry` (the
-`RCTBridgeProxy` exposes no surface presenter under bridgeless). The native transition view is given
-`style={StyleSheet.absoluteFill}` internally — without it Fabric sizes the transition view `0×0` and nothing is visible.
-Consumer takeaway: none, but don't strip that absolute-fill if you fork the renderer.
+Each endpoint host registers an exact `(surfaceId, tag, mountGeneration)` identity in a window-scoped native registry.
+The transition resolves that complete identity, so recycled Fabric tags cannot silently target a newer mount. The native
+transition view is given `style={StyleSheet.absoluteFill}` internally; without a definite containing block Fabric can
+size the overlay `0×0`. Mount the provider around a screen-sized navigation subtree and do not strip that absolute fill.
 
 ### GOTCHA #4 — Android symlinked-lib rebuilds (maintainers only)
 
@@ -299,9 +303,9 @@ Return `undefined` (evaluation falls through to the other screen) or an array of
 | ----------- | --------------------------------------- | ----------------------------------------- |
 | `id`        | `string`                                | Matches the `<SharedElement>` `id`.       |
 | `otherId`   | `string`                                | Optional matching id on the other screen. |
-| `animation` | `move` \| `fade`                        | Transition type (default `move`).         |
+| `animation` | `move` \| `fade` \| `fade-in` \| `fade-out` | Transition type (default `move`).    |
 | `resize`    | `auto` \| `stretch` \| `clip` \| `none` | Resize behavior (default `auto`).         |
-| `align`     | `auto` \| `top-left` \| `…`             | Align behavior (default `auto`).          |
+| `align`     | `auto` \| `left-top` \| `…`             | Align behavior (default `auto`).          |
 
 ```jsx
 <Stack.Screen
@@ -321,7 +325,10 @@ Return `undefined` (evaluation falls through to the other screen) or an array of
 
 ## Related packages
 
-- Native primitive (this monorepo): [`../rn-shared-element`](../rn-shared-element) — `react-native-shared-element` `0.9.0-rc0`, exposes `<SharedElement>`, `<SharedElementTransition>`, `nodeFromRef`.
+- Native primitive:
+  [`react-native-shared-element`](https://github.com/hwhh/react-native-shared-element-fabric)
+  `0.9.0-rc0-fabric.3`, exposing `<SharedElement>`, `<SharedElementTransition>`, and
+  `nodeFromRef`.
 - Upstream original: [react-native-shared-element](https://github.com/IjzerenHein/react-native-shared-element) & [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element) by Hein Rutjes.
 
 ## License
