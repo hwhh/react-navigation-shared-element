@@ -5,6 +5,10 @@ import { join } from "node:path";
 
 const manifest = JSON.parse(readFileSync("package.json", "utf8"));
 
+function invariant(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
 function strings(value) {
   if (typeof value === "string") return [value];
   if (!value || typeof value !== "object") return [];
@@ -16,6 +20,25 @@ const exportPaths = [
     strings(manifest.exports).map((path) => path.replace(/^\.\//, ""))
   ),
 ];
+
+const coreVersion = manifest.peerDependencies?.["react-native-shared-element"];
+invariant(
+  typeof coreVersion === "string" && coreVersion.length > 0,
+  "react-native-shared-element must be an explicit peer dependency"
+);
+invariant(
+  manifest.devDependencies?.["react-native-shared-element"] === coreVersion,
+  "The development core version must exactly match the published peer protocol"
+);
+invariant(
+  manifest.engines?.node === ">=20.19.4",
+  "The package must declare the Node version used by its deterministic toolchain"
+);
+invariant(
+  manifest.scripts?.build === "expo-module clean && expo-module build" &&
+    manifest.scripts?.prepack === manifest.scripts.build,
+  "Build and prepack must both regenerate output from a clean directory"
+);
 
 for (const section of [
   "dependencies",
@@ -37,9 +60,10 @@ for (const section of [
 }
 
 for (const path of exportPaths) {
-  if (!path || !existsSync(path)) {
-    throw new Error(`Package export does not exist: ${String(path)}`);
-  }
+  invariant(
+    path && existsSync(path),
+    `Package export does not exist: ${String(path)}`
+  );
 }
 
 const npmCache = mkdtempSync(join(tmpdir(), "rnav-shared-element-npm-"));
@@ -64,19 +88,34 @@ for (const path of [
   ...exportPaths,
   "README.md",
   "LICENSE.md",
+  "src/native-stack/SharedTransitionProvider.tsx",
+  "src/native-stack/components.tsx",
   "docs/NATIVE_STACK.md",
 ]) {
-  if (!packedFiles.has(path)) {
-    throw new Error(`Package tarball is missing: ${path}`);
-  }
+  invariant(packedFiles.has(path), `Package tarball is missing: ${path}`);
 }
 
 for (const forbidden of [
-  ".yarn/install-state.gz",
+  ".git/",
+  ".github/",
+  ".yarn/",
+  "example/",
+  "example-newarch/",
+  "node_modules/",
+  "scripts/",
+  "ts-declarations/",
   "yarn.lock",
   "src/__tests__/",
 ]) {
-  if ([...packedFiles].some((path) => path.startsWith(forbidden))) {
-    throw new Error(`Package tarball contains development state: ${forbidden}`);
-  }
+  invariant(
+    ![...packedFiles].some((path) => path.startsWith(forbidden)),
+    `Package tarball contains development state: ${forbidden}`
+  );
+}
+
+for (const path of packedFiles) {
+  invariant(
+    !/(?:^|\/)(?:__mocks__|__tests__)(?:\/|$)/.test(path),
+    `Package tarball contains a test-only path: ${path}`
+  );
 }

@@ -103,6 +103,21 @@ export function shouldDispatchNavigation(
   );
 }
 
+/**
+ * Opening settles onto a route that remains mounted. Closing must retain its
+ * zero-opacity source composition until native-stack has actually removed that
+ * route, otherwise clearing the session exposes a stale source frame.
+ */
+export function canClearCompletedSession(
+  session: SharedTransitionSession,
+  sourceRouteMounted: boolean
+): boolean {
+  return (
+    session.phase === "complete" &&
+    (session.direction === "open" || !sourceRouteMounted)
+  );
+}
+
 const emptyIdentity: SharedElementIdentity = {
   nodeHandle: 0,
   surfaceId: 0,
@@ -370,7 +385,8 @@ export function sharedTransitionReducer(
     if (
       (action.event.phase === "start-ready" && current.startReady) ||
       (action.event.phase === "end-ready" && current.endReady) ||
-      (action.event.phase === "ready" && current.ready)
+      (action.event.phase === "ready" &&
+        (current.ready || (!current.end && current.startReady)))
     ) {
       return state;
     }
@@ -381,6 +397,13 @@ export function sharedTransitionReducer(
       }
       if (action.event.phase === "end-ready") {
         return { ...element, endReady: true };
+      }
+      // Native primitives consider an intentionally one-sided transition
+      // ready once every present endpoint is captured. In the coordinator an
+      // absent close destination is still provisional until its remount grace
+      // expires, so aggregate readiness may only complete a real pair here.
+      if (!element.end) {
+        return { ...element, startReady: true };
       }
       return {
         ...element,

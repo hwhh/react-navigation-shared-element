@@ -10,6 +10,8 @@ The division of responsibility is deliberate:
 - Reanimated 4 supplies one UI-thread `SharedValue<number>` for every element in a session.
 - This package owns the deterministic capture/readiness/restoration protocol.
 - `Scene` composes the incoming/outgoing route opacity from that same Reanimated clock.
+- On iOS, the active clone surface is hosted in `react-native-screens`' `FullWindowOverlay`, above presented native
+  view controllers; Android keeps the same surface as an absolute provider sibling.
 - Your app owns the navigator and supplies the open or close action.
 
 ## Requirements
@@ -176,6 +178,10 @@ For a consumed request:
 
 The coordinator claims the selected callback before invoking it, so an exception, native invalidation, timeout, or late
 lifecycle event cannot double-dispatch navigation. Do not add `if (!begin(...)) action()` logic around this API.
+
+A completed close retains its outgoing `Scene` at zero opacity until that scene unregisters. The close `action` or
+`fallback` must therefore remove `fromRoute` (normally with `goBack`, `pop`, or `replace`); this registry boundary keeps
+native-stack from exposing a stale outgoing frame while it commits the navigation action.
 
 ### Elements
 

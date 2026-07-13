@@ -5,6 +5,9 @@
   "main": "build/index.js",
   "types": "build/index.d.ts",
   "packageManager": "yarn@4.12.0",
+  "engines": {
+    "node": ">=20.19.4"
+  },
   "exports": {
     ".": {
       "types": "./build/index.d.ts",
@@ -25,19 +28,22 @@
   },
   "sideEffects": false,
   "scripts": {
-    "build": "expo-module build",
+    "build": "expo-module clean && expo-module build",
     "clean": "expo-module clean",
-    "lint": "expo-module lint",
+    "lint": "expo-module lint --max-warnings=0",
     "typecheck": "expo-module typecheck",
     "test": "jest --runInBand",
     "test:unit": "jest --runInBand",
     "jest": "jest",
-    "prepack": "expo-module build",
-    "pack:check": "yarn build && node scripts/check-package.mjs",
+    "package:check": "node scripts/check-package.mjs",
+    "pack:check": "yarn build && yarn package:check",
+    "prepack": "expo-module clean && expo-module build",
+    "verify": "yarn typecheck && yarn lint && yarn test && yarn build && yarn package:check",
     "expo-module": "expo-module",
     "changelog": "conventional-changelog -p angular -i CHANGELOG.md -s"
   },
   "publishConfig": {
+    "access": "public",
     "registry": "https://registry.npmjs.org/"
   },
   "keywords": [
@@ -57,7 +63,10 @@
   },
   "homepage": "https://github.com/hwhh/react-navigation-shared-element#readme",
   "files": [
-    "src/",
+    "src/*.ts",
+    "src/*.tsx",
+    "src/native-stack/",
+    "src/utils/",
     "build/",
     "docs/"
   ],

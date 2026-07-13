@@ -1,7 +1,9 @@
 /**
- * Minimum compile-time contract consumed by the native-stack coordinator.
- * Runtime resolution intentionally remains react-native-shared-element/reanimated;
- * the Fabric integration harness validates that concrete package boundary.
+ * Temporary development-only contract for the unpublished Fabric core version.
+ * Runtime and generated declarations still resolve
+ * react-native-shared-element/reanimated. Remove this file and the tsconfig path
+ * mapping once 0.9.0-rc0-fabric.3 is installable from its release source; the
+ * integration harness validates the concrete package boundary in the meantime.
  */
 import type * as React from "react";
 import type { StyleProp, ViewStyle } from "react-native";

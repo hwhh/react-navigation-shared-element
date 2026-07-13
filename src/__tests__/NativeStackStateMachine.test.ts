@@ -4,6 +4,7 @@ import {
 } from "../native-stack/navigationGate";
 import { nodeIdentity } from "../native-stack/registry";
 import {
+  canClearCompletedSession,
   createSharedTransitionSession,
   initialSharedTransitionState,
   normalizeTransitionElements,
@@ -220,8 +221,13 @@ describe("native-stack shared transition state machine", () => {
     });
     state = event(state, 0, "start-ready");
     state = event(state, 1, "start-ready");
+    state = event(state, 0, "ready");
+    state = event(state, 1, "ready");
     expect(state.session?.phase).toBe("waiting-destination");
     expect(state.session?.navigation).toBe("deferred");
+    expect(state.session?.elements.some((element) => element.ready)).toBe(
+      false
+    );
 
     state = reduce(state, {
       type: "degrade-missing-destination",
@@ -383,6 +389,22 @@ describe("native-stack shared transition state machine", () => {
     });
     expect(state.session?.phase).toBe("complete");
     expect(state.session?.failure).toBe(originalFailure);
+  });
+
+  it("retains completed close composition until its source route unmounts", () => {
+    const completedOpen = {
+      ...session("open", true),
+      phase: "complete",
+    } as SharedTransitionSession;
+    const completedClose = {
+      ...session("close", true),
+      phase: "complete",
+    } as SharedTransitionSession;
+
+    expect(canClearCompletedSession(completedOpen, true)).toBe(true);
+    expect(canClearCompletedSession(completedClose, true)).toBe(false);
+    expect(canClearCompletedSession(completedClose, false)).toBe(true);
+    expect(canClearCompletedSession(session("close", true), false)).toBe(false);
   });
 
   it("only applies a deadline to the phase that scheduled it", () => {

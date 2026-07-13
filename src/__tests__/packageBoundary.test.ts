@@ -35,6 +35,24 @@ describe("package boundary", () => {
     expect(
       completeBoundary.indexOf('dispatch({ type: "clear"')
     ).toBeGreaterThan(completeBoundary.indexOf("locked.current = false"));
+    expect(
+      completeBoundary.indexOf("registry.current?.snapshot(session.fromRoute)")
+    ).toBeLessThan(completeBoundary.indexOf("locked.current = false"));
+  });
+
+  it("renders iOS native-stack transitions above presented view controllers", () => {
+    const provider = readFileSync(
+      "src/native-stack/SharedTransitionProvider.tsx",
+      "utf8"
+    );
+
+    expect(provider).toContain(
+      'import { FullWindowOverlay } from "react-native-screens"'
+    );
+    expect(provider).toContain('Platform.OS === "ios"');
+    expect(provider).toContain(
+      "<FullWindowOverlay>{content}</FullWindowOverlay>"
+    );
   });
 
   it("requires the exact Fabric primitive protocol without claiming native-stack", () => {
@@ -80,6 +98,26 @@ describe("package boundary", () => {
         ])
       );
     }
+  });
+
+  it("builds a clean consumer-only package deterministically", () => {
+    expect(manifest.engines).toEqual({ node: ">=20.19.4" });
+    expect(manifest.scripts.build).toBe(
+      "expo-module clean && expo-module build"
+    );
+    expect(manifest.scripts.prepack).toBe(
+      "expo-module clean && expo-module build"
+    );
+    expect(manifest.scripts.verify).toContain("yarn package:check");
+    expect(manifest.files).toEqual([
+      "src/*.ts",
+      "src/*.tsx",
+      "src/native-stack/",
+      "src/utils/",
+      "build/",
+      "docs/",
+    ]);
+    expect(manifest.files).not.toContain("src/");
   });
 
   it("gives endpoint visibility to native and route composition to Reanimated", () => {

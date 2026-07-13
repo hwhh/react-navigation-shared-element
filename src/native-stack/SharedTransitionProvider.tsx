@@ -1,5 +1,5 @@
 import * as React from "react";
-import { AccessibilityInfo, StyleSheet, View } from "react-native";
+import { AccessibilityInfo, Platform, StyleSheet, View } from "react-native";
 import {
   cancelAnimation,
   Easing,
@@ -9,6 +9,7 @@ import {
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
+import { FullWindowOverlay } from "react-native-screens";
 import { type SharedElementNode } from "react-native-shared-element";
 import { ReanimatedSharedElementTransition } from "react-native-shared-element/reanimated";
 
@@ -21,6 +22,7 @@ import {
   type RouteSnapshot,
 } from "./registry";
 import {
+  canClearCompletedSession,
   createSharedTransitionSession,
   initialSharedTransitionState,
   normalizeTransitionElements,
@@ -61,6 +63,24 @@ type SessionCallbacks = {
   navigation: NavigationGate;
   failureReported: boolean;
 };
+
+function TransitionOverlay({ children }: React.PropsWithChildren) {
+  const content = (
+    <View pointerEvents="none" style={styles.overlay}>
+      {children}
+    </View>
+  );
+
+  // Native-stack modal screens live above the React root on iOS. Render the
+  // transition surface directly under the UIWindow so it cannot be occluded
+  // by the destination view controller. Android fragments remain in the
+  // provider's native hierarchy, where an absolute sibling is the top layer.
+  return Platform.OS === "ios" ? (
+    <FullWindowOverlay>{content}</FullWindowOverlay>
+  ) : (
+    content
+  );
+}
 
 function positiveDeadline(value: number | undefined, fallback: number) {
   return Number.isFinite(value) && value != null && value >= 0
@@ -505,6 +525,15 @@ export function SharedTransitionProvider({
     if (shouldDispatchNavigation(session)) {
       invokeNavigation(session.id, session.failure != null);
     }
+    // A close keeps its source route composed at opacity zero until the
+    // navigation action has actually removed that route. Clearing earlier
+    // restores scene opacity while native-stack is still committing goBack(),
+    // which exposes one stale detail frame at the end of the transition.
+    const sourceRouteMounted =
+      registry.current?.snapshot(session.fromRoute) != null;
+    if (!canClearCompletedSession(session, sourceRouteMounted)) {
+      return;
+    }
     // Make the acceptance lock and public phase change one atomic boundary.
     // Descendant passive effects observe the next `idle` render before this
     // provider's later passive effects run, so clearing only after session=null
@@ -515,7 +544,28 @@ export function SharedTransitionProvider({
     locked.current = false;
     motionStarted.current = null;
     dispatch({ type: "clear", sessionId: session.id });
-  }, [invokeNavigation, session]);
+  }, [invokeNavigation, registryVersion, session]);
+
+  React.useEffect(() => {
+    if (
+      session?.phase !== "complete" ||
+      session.direction !== "close" ||
+      !registry.current?.snapshot(session.fromRoute)
+    ) {
+      return;
+    }
+    const { id: sessionId, fromRoute } = session;
+    const timeout = setTimeout(() => {
+      if (!registry.current?.snapshot(fromRoute)) return;
+      reportFailure({
+        code: "navigation-error",
+        message: `Close navigation did not unmount route: ${fromRoute}`,
+        sessionId,
+      });
+      dispatch({ type: "clear", sessionId });
+    }, positiveDeadline(phaseTimeoutMs, DEFAULT_PHASE_TIMEOUT));
+    return () => clearTimeout(timeout);
+  }, [phaseTimeoutMs, registryVersion, reportFailure, session]);
 
   React.useEffect(() => {
     if (session || !callbacks.current) return;
@@ -588,31 +638,35 @@ export function SharedTransitionProvider({
         >
           {children}
         </View>
-        {session?.elements.map((element) => (
-          <ReanimatedSharedElementTransition
-            key={`${session.id}:${element.config.id}`}
-            progress={progress}
-            transitionId={element.transitionId}
-            active={session.active}
-            start={element.start}
-            end={element.end ?? undefined}
-            animation={
-              session.degraded && !element.end
-                ? "fade-out"
-                : element.config.animation ?? "move"
-            }
-            resize={element.config.resize ?? "auto"}
-            align={element.config.align ?? "auto"}
-            debug={element.config.debug}
-            onLifecycle={(event) => {
-              dispatch({
-                type: "lifecycle",
-                sessionId: session.id,
-                event: event.nativeEvent as SharedTransitionLifecycle,
-              });
-            }}
-          />
-        ))}
+        {session ? (
+          <TransitionOverlay>
+            {session.elements.map((element) => (
+              <ReanimatedSharedElementTransition
+                key={`${session.id}:${element.config.id}`}
+                progress={progress}
+                transitionId={element.transitionId}
+                active={session.active}
+                start={element.start}
+                end={element.end ?? undefined}
+                animation={
+                  session.degraded && !element.end
+                    ? "fade-out"
+                    : element.config.animation ?? "move"
+                }
+                resize={element.config.resize ?? "auto"}
+                align={element.config.align ?? "auto"}
+                debug={element.config.debug}
+                onLifecycle={(event) => {
+                  dispatch({
+                    type: "lifecycle",
+                    sessionId: session.id,
+                    event: event.nativeEvent as SharedTransitionLifecycle,
+                  });
+                }}
+              />
+            ))}
+          </TransitionOverlay>
+        ) : null}
       </View>
     </CoordinatorContext.Provider>
   );
@@ -623,4 +677,5 @@ export const Provider = SharedTransitionProvider;
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
+  overlay: { position: "absolute", inset: 0 },
 });

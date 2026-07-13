@@ -27,6 +27,7 @@ export function SharedTransitionScene({
   const { progress, registerScene, sceneRole } = useCoordinator();
   const role = sceneRole(routeKey);
   const motionStyle = useAnimatedStyle(() => {
+    "worklet";
     const position = Math.max(0, Math.min(1, progress.value));
     if (role === "entering") return { opacity: position };
     if (role === "exiting") return { opacity: 1 - position };
