@@ -44,4 +44,22 @@ describe("IdleCallbackQueue", () => {
     queue.flush();
     expect(callback).toHaveBeenCalledTimes(1);
   });
+
+  it("retains later work when an earlier callback reacquires ownership", () => {
+    const queue = new IdleCallbackQueue();
+    const calls: string[] = [];
+    let idle = true;
+    queue.schedule(() => {
+      calls.push("first");
+      idle = false;
+    }, false);
+    queue.schedule(() => calls.push("second"), false);
+
+    queue.flush(() => idle);
+    expect(calls).toEqual(["first"]);
+
+    idle = true;
+    queue.flush(() => idle);
+    expect(calls).toEqual(["first", "second"]);
+  });
 });

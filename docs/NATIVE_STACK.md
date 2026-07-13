@@ -216,12 +216,13 @@ The protocol is intentionally strict:
 1. Snapshot exact source nodes and mount every native transition.
 2. Wait for `start-ready` from every generation-matched source.
 3. On open, dispatch navigation only after that source barrier. On a normal close, retain the transparent-modal source
-   and defer the pop until the shared clock reaches `1`.
+   and defer the pop beyond the shared clock reaching `1`.
 4. Track destination mounts and wait for `ready` from every exact destination.
 5. On close, give detached or virtualized destinations a short remount window behind the still-opaque source route. A
    target that still does not exist becomes a source-only fade-out; ready targets continue their configured transition.
 6. Start every element and the route scene handoff from the same Reanimated shared value.
-7. Set every transition inactive in one state change, then wait for every `restored` event before unlocking.
+7. Set every transition inactive in one state change, then wait for every `restored` event before popping a close route
+   or unlocking the coordinator.
 
 Native lifecycle callbacks include `nodeHandle`, `surfaceId`, and `mountGeneration`. A callback from a recycled tag or a
 superseded session is ignored. A destination generation change after readiness fails the session instead of jumping to a
@@ -241,7 +242,7 @@ This prevents the native overlay's hidden endpoints—and a transparent screen u
 touches. Input is restored only after every native endpoint reports `restored` (or the bounded restoration deadline).
 
 `phaseTimeoutMs` defaults to 2000 ms for source capture and destination readiness. `closeDestinationGraceMs` defaults to
-180 ms; it is the post-navigation window in which a detached close target can remount before only that missing element
+180 ms; it is the pre-pop window in which a detached close target can remount before only that missing element
 degrades to an in-place fade-out. Motion has a bounded deadline of `duration + 500 ms`. `restorationTimeoutMs` defaults
 to 750 ms. A timeout marks all transitions inactive together, uses the fallback only if navigation has not already
 occurred, and eventually clears the session even if native restoration events never arrive.

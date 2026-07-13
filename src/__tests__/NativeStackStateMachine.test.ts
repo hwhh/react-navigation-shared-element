@@ -8,6 +8,7 @@ import {
   initialSharedTransitionState,
   normalizeTransitionElements,
   sharedTransitionReducer,
+  shouldDispatchNavigation,
   type SharedTransitionAction,
   type SharedTransitionLifecycle,
   type SharedTransitionSession,
@@ -148,7 +149,7 @@ describe("native-stack shared transition state machine", () => {
     expect(state).toEqual(initialSharedTransitionState);
   });
 
-  it("retains a mounted close source through motion and dispatches pop at p=1", () => {
+  it("retains a mounted close source through motion and restoration", () => {
     let state = reduce(initialSharedTransitionState, {
       type: "begin",
       session: session("close", true),
@@ -164,17 +165,20 @@ describe("native-stack shared transition state machine", () => {
     state = reduce(state, { type: "start-motion", sessionId: 11 });
     expect(state.session?.phase).toBe("animating");
 
-    state = reduce(state, {
-      type: "navigation-dispatched",
-      sessionId: 11,
-      dispatch: "action",
-    });
-    expect(state.session).toMatchObject({
-      phase: "animating",
-      navigation: "action",
-    });
     state = reduce(state, { type: "finish-motion", sessionId: 11 });
-    expect(state.session?.phase).toBe("restoring");
+    expect(state.session).toMatchObject({
+      phase: "restoring",
+      navigation: "deferred",
+    });
+    expect(shouldDispatchNavigation(state.session!)).toBe(false);
+    state = event(state, 0, "restored");
+    expect(state.session?.navigation).toBe("deferred");
+    state = event(state, 1, "restored");
+    expect(state.session).toMatchObject({
+      phase: "complete",
+      navigation: "deferred",
+    });
+    expect(shouldDispatchNavigation(state.session!)).toBe(true);
   });
 
   it("keeps close deferred if a retained target detaches before readiness", () => {

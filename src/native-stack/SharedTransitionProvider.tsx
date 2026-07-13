@@ -25,6 +25,7 @@ import {
   initialSharedTransitionState,
   normalizeTransitionElements,
   sharedTransitionReducer,
+  shouldDispatchNavigation,
   type SharedTransitionLifecycle,
   type SharedTransitionSession,
 } from "./stateMachine";
@@ -215,7 +216,7 @@ export function SharedTransitionProvider({
         });
       } finally {
         locked.current = false;
-        idleCallbacks.flush();
+        idleCallbacks.flush(() => !locked.current);
       }
     },
     [idleCallbacks, reportFailure]
@@ -390,16 +391,11 @@ export function SharedTransitionProvider({
     [reportFailure]
   );
 
-  const finishMotion = React.useCallback(
-    (sessionId: number) => {
-      // A normal close retains its transparent-modal source until the shared
-      // flight reaches p=1. Dispatching the pop in this same React turn as
-      // native restoration prevents either route from flashing between them.
-      invokeNavigation(sessionId, false);
-      dispatch({ type: "finish-motion", sessionId });
-    },
-    [invokeNavigation]
-  );
+  const finishMotion = React.useCallback((sessionId: number) => {
+    // Deactivate every native overlay at p=1. Close navigation remains
+    // deferred until every endpoint has acknowledged restoration.
+    dispatch({ type: "finish-motion", sessionId });
+  }, []);
 
   React.useEffect(() => {
     if (!session) return;
@@ -458,9 +454,12 @@ export function SharedTransitionProvider({
     }
     if (session.phase === "restoring") {
       cancelAnimation(progress);
-      invokeNavigation(session.id, true);
+      // A failed session still settles the route composition onto its requested
+      // destination. Navigation (when it has not already happened) is claimed
+      // only after native restoration, so no route can unmount a leased host.
+      progress.value = 1;
     }
-  }, [invokeNavigation, progress, reportFailure, session]);
+  }, [progress, reportFailure, session]);
 
   React.useEffect(() => {
     if (!session || session.phase === "complete") return;
@@ -503,6 +502,9 @@ export function SharedTransitionProvider({
 
   React.useEffect(() => {
     if (session?.phase !== "complete") return;
+    if (shouldDispatchNavigation(session)) {
+      invokeNavigation(session.id, session.failure != null);
+    }
     // Make the acceptance lock and public phase change one atomic boundary.
     // Descendant passive effects observe the next `idle` render before this
     // provider's later passive effects run, so clearing only after session=null
@@ -513,7 +515,7 @@ export function SharedTransitionProvider({
     locked.current = false;
     motionStarted.current = null;
     dispatch({ type: "clear", sessionId: session.id });
-  }, [session]);
+  }, [invokeNavigation, session]);
 
   React.useEffect(() => {
     if (session || !callbacks.current) return;
@@ -523,7 +525,7 @@ export function SharedTransitionProvider({
   }, [session]);
 
   React.useEffect(() => {
-    if (!session) idleCallbacks.flush();
+    if (!session) idleCallbacks.flush(() => !locked.current);
   }, [idleCallbacks, session]);
 
   React.useEffect(

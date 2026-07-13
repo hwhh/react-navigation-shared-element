@@ -94,6 +94,15 @@ export const initialSharedTransitionState: SharedTransitionState = {
   session: null,
 };
 
+export function shouldDispatchNavigation(
+  session: SharedTransitionSession
+): boolean {
+  return (
+    session.phase === "complete" &&
+    (session.navigation === "pending" || session.navigation === "deferred")
+  );
+}
+
 const emptyIdentity: SharedElementIdentity = {
   nodeHandle: 0,
   surfaceId: 0,

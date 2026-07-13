@@ -30,15 +30,22 @@ export class IdleCallbackQueue {
     };
   }
 
-  flush() {
+  flush(canContinue: () => boolean = () => true) {
     const callbacks = [...this.callbacks];
     this.callbacks.clear();
     let firstError: unknown;
     let hasError = false;
-    for (const { callback, cancelled } of callbacks) {
-      if (cancelled) continue;
+    for (let index = 0; index < callbacks.length; index += 1) {
+      const deferred = callbacks[index];
+      if (deferred.cancelled) continue;
+      if (!canContinue()) {
+        for (const remaining of callbacks.slice(index)) {
+          if (!remaining.cancelled) this.callbacks.add(remaining);
+        }
+        break;
+      }
       try {
-        callback();
+        deferred.callback();
       } catch (error) {
         if (!hasError) firstError = error;
         hasError = true;
