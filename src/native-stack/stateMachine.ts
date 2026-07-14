@@ -306,6 +306,11 @@ export function sharedTransitionReducer(
 
   if (action.type === "sync-destination") {
     let changed = false;
+    const destinationCaptureSettled =
+      session.phase === "ready" ||
+      session.phase === "animating" ||
+      session.phase === "restoring" ||
+      session.phase === "complete";
     const elements = session.elements.map((element) => {
       const end = action.endpoints.get(element.config.id) ?? null;
       // A source-only close target is frozen once its remount grace expires,
@@ -313,6 +318,13 @@ export function sharedTransitionReducer(
       // readiness and motion. A session-wide sync stop would let one missing
       // target disable stale-node protection for every sibling element.
       if (session.degraded && !element.end && element.ready) return element;
+      // Native-stack can briefly detach a still-live destination while popping
+      // the source route. Once native has captured that exact endpoint, a null
+      // registry publication is only an availability pulse: the immutable
+      // capture and visibility lease remain authoritative for this session.
+      // A concrete replacement still reaches the identity check below and
+      // invalidates the session.
+      if (!end && element.end && destinationCaptureSettled) return element;
       if (sameEndpoint(element.end, end)) return element;
       changed = true;
       return {
@@ -324,12 +336,7 @@ export function sharedTransitionReducer(
       };
     });
     if (!changed) return state;
-    if (
-      session.phase === "ready" ||
-      session.phase === "animating" ||
-      session.phase === "restoring" ||
-      session.phase === "complete"
-    ) {
+    if (destinationCaptureSettled) {
       return {
         session: failure(
           { ...session, elements },

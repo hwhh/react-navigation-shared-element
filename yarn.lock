@@ -2070,15 +2070,15 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@hwhh/react-native-shared-element@npm:0.9.0-rc0-fabric.3":
-  version: 0.9.0-rc0-fabric.3
-  resolution: "@hwhh/react-native-shared-element@npm:0.9.0-rc0-fabric.3::__archiveUrl=https%3A%2F%2Fnpm.pkg.github.com%2Fdownload%2F%40hwhh%2Freact-native-shared-element%2F0.9.0-rc0-fabric.3%2Ffe5369baa975967a3c063384c0ee6ff5c1aaba8a"
+"@hwhh/react-native-shared-element@npm:0.9.0-rc0-fabric.4":
+  version: 0.9.0-rc0-fabric.4
+  resolution: "@hwhh/react-native-shared-element@npm:0.9.0-rc0-fabric.4::__archiveUrl=https%3A%2F%2Fnpm.pkg.github.com%2Fdownload%2F%40hwhh%2Freact-native-shared-element%2F0.9.0-rc0-fabric.4%2Ffbaa31b16d79a2cf4e9f03662d238d23829e449f"
   peerDependencies:
     react: ">=19.2.0 <20"
     react-native: ">=0.86.0 <0.87.0"
     react-native-reanimated: ">=4.5.0 <5"
     react-native-worklets: ">=0.10.0 <1"
-  checksum: 10c0/1150850ddc4667d3e6a4f230c972cfdd6e45196345d53128a4dac31533ff9496c4176a2e49873088bb0c36362e2098cd3712de6c471463cbe3b04af1dc4f85b4
+  checksum: 10c0/9b0808bbd23fd2e202ebabfadbf282e11a5dd54585c2410e91a083670d3258a1b48d7ed1170e99cec0c815de94b1e7744cc4564154bf41d26c81bfd10c705baa
   languageName: node
   linkType: hard
 
@@ -2088,7 +2088,7 @@ __metadata:
   dependencies:
     "@babel/core": "npm:7.29.7"
     "@commitlint/config-conventional": "npm:^15.0.0"
-    "@hwhh/react-native-shared-element": "npm:0.9.0-rc0-fabric.3"
+    "@hwhh/react-native-shared-element": "npm:0.9.0-rc0-fabric.4"
     "@react-native/metro-config": "npm:0.86.0"
     "@react-navigation/native": "npm:8.0.0-alpha.35"
     "@react-navigation/native-stack": "npm:8.0.0-alpha.40"
@@ -2115,7 +2115,7 @@ __metadata:
     ts-jest: "npm:^29.1.2"
     typescript: "npm:^5.3.0"
   peerDependencies:
-    "@hwhh/react-native-shared-element": 0.9.0-rc0-fabric.3
+    "@hwhh/react-native-shared-element": 0.9.0-rc0-fabric.4
     "@react-navigation/native": ^7.0.0 || >=8.0.0-alpha.0 <9.0.0
     "@react-navigation/native-stack": ^7.0.0 || >=8.0.0-alpha.0 <9.0.0
     "@react-navigation/stack": ^7.0.0 || >=8.0.0-alpha.0 <9.0.0

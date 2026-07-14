@@ -334,7 +334,7 @@ describe("native-stack shared transition state machine", () => {
     expect(state.session?.failure?.code).toBe("invalidated");
   });
 
-  it("invalidates a destination that is recycled during motion", () => {
+  it("retains a captured destination through a transient detach", () => {
     let state = reduce(initialSharedTransitionState, {
       type: "begin",
       session: session("close", true),
@@ -349,6 +349,8 @@ describe("native-stack shared transition state machine", () => {
     state = reduce(state, { type: "start-motion", sessionId: 11 });
     expect(state.session?.phase).toBe("animating");
 
+    const capturedState = state;
+    const capturedEndpoint = state.session?.elements[0].end;
     state = reduce(state, {
       type: "sync-destination",
       sessionId: 11,
@@ -358,6 +360,32 @@ describe("native-stack shared transition state machine", () => {
       ]),
     });
 
+    expect(state).toBe(capturedState);
+    expect(state.session).toMatchObject({
+      phase: "animating",
+      active: true,
+      failure: null,
+    });
+    expect(state.session?.elements[0].end).toBe(capturedEndpoint);
+
+    const republished = reduce(state, {
+      type: "sync-destination",
+      sessionId: 11,
+      endpoints: new Map([
+        ["photo", endpoint(11)],
+        ["title", endpoint(12)],
+      ]),
+    });
+    expect(republished).toBe(state);
+
+    state = reduce(republished, {
+      type: "sync-destination",
+      sessionId: 11,
+      endpoints: new Map([
+        ["photo", endpoint(11, 2)],
+        ["title", endpoint(12)],
+      ]),
+    });
     expect(state.session).toMatchObject({
       phase: "restoring",
       active: false,

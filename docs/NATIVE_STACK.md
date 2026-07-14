@@ -17,7 +17,7 @@ The division of responsibility is deliberate:
 ## Requirements
 
 - React Native 0.86 with Fabric enabled.
-- `@hwhh/react-native-shared-element 0.9.0-rc0-fabric.3` with the exact endpoint lifecycle protocol and `./reanimated` entry point.
+- `@hwhh/react-native-shared-element 0.9.0-rc0-fabric.4` with the exact endpoint lifecycle protocol and `./reanimated` entry point.
 - `react-native-reanimated >=4.5 <5` and `react-native-worklets >=0.10 <1`.
 - `react-native-screens >=4.25 <5` for the iOS `FullWindowOverlay` presentation plane.
 - A native-stack route whose competing navigator animation and interactive gesture are disabled while this coordinator

@@ -9,7 +9,7 @@ This is a **New-Architecture (Fabric)** fork of the original
 by Hein Rutjes, updated for **React Navigation v7/v8** and **React Native 0.86 / New Architecture**.
 It contains the navigator-neutral native-stack coordinator and the legacy JS-stack binding; their native primitive lives at
 [`@hwhh/react-native-shared-element`](https://github.com/hwhh/react-native-shared-element-fabric)
-(`0.9.0-rc0-fabric.3`).
+(`0.9.0-rc0-fabric.4`).
 
 The package has two explicit, non-overlapping entry points:
 
@@ -32,7 +32,7 @@ internally (`focusedRoute` / `prevFocusedRoute`); consumers don't need to do any
 | Version                    | React Navigation                 | Stack                              | Comments                                                                                                                                                          |
 | -------------------------- | -------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **`./native-stack`**       | App-owned React Navigation 7 / 8 | Native stack                       | Fabric lifecycle coordinator; one Reanimated 4 clock; coordinated destinations use `transparentModal` with navigator animation disabled.                          |
-| **this fork (4.0.0-rc.2)** | **7 & 8**                        | JS `@react-navigation/stack` v7/v8 | New Architecture (Fabric). Requires the transform-free Android interpolator — see [GOTCHA #1](#gotcha-1-android-must-use-a-transform-free-cardstyleinterpolator). |
+| **this fork (4.0.0-rc.3)** | **7 & 8**                        | JS `@react-navigation/stack` v7/v8 | New Architecture (Fabric). Requires the transform-free Android interpolator — see [GOTCHA #1](#gotcha-1-android-must-use-a-transform-free-cardstyleinterpolator). |
 | 3.x (upstream)             | 4, 5 & 6                         | JS stack                           | Historical upstream line; React Navigation 4 is intentionally outside this RN 0.86 Fabric fork.                                                                   |
 
 ## Requirements
@@ -82,7 +82,7 @@ consumers do not install a second navigator:
 | `@react-navigation/native`          | 7 / 8                | Required by both adapter entry points.                            |
 | `@react-navigation/native-stack`    | 7 / 8                | Required by native-stack option helpers.                          |
 | `@react-navigation/stack`           | 7 / 8                | Required only by `./js-stack`.                                    |
-| `@hwhh/react-native-shared-element` | `0.9.0-rc0-fabric.3` | Exact Fabric lifecycle/capture protocol required by this release. |
+| `@hwhh/react-native-shared-element` | `0.9.0-rc0-fabric.4` | Exact Fabric lifecycle/capture protocol required by this release. |
 | `react-native-gesture-handler`      | `>=2.28`             | Required only by `./js-stack`; Expo 57's 2.32 line is supported.  |
 | `react-native-safe-area-context`    | `>=5.5`              | Required only by `./js-stack`.                                    |
 | `react-native-screens`              | `>=4.25 <5`          | Required by both adapters; native-stack uses `FullWindowOverlay`. |
@@ -348,7 +348,7 @@ Return `undefined` (evaluation falls through to the other screen) or an array of
 
 - Native primitive:
   [`@hwhh/react-native-shared-element`](https://github.com/hwhh/react-native-shared-element-fabric)
-  `0.9.0-rc0-fabric.3`, exposing `<SharedElement>`, `<SharedElementTransition>`, and
+  `0.9.0-rc0-fabric.4`, exposing `<SharedElement>`, `<SharedElementTransition>`, and
   `nodeFromRef`.
 - Upstream original: [react-native-shared-element](https://github.com/IjzerenHein/react-native-shared-element) & [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element) by Hein Rutjes.
 

@@ -57,17 +57,17 @@ describe("package boundary", () => {
 
   it("requires the exact Fabric primitive protocol without claiming native-stack", () => {
     expect(manifest.peerDependencies["@hwhh/react-native-shared-element"]).toBe(
-      "0.9.0-rc0-fabric.3"
+      "0.9.0-rc0-fabric.4"
     );
     expect(manifest.devDependencies["@hwhh/react-native-shared-element"]).toBe(
-      "0.9.0-rc0-fabric.3"
+      "0.9.0-rc0-fabric.4"
     );
     expect(manifest.name).toBe("@hwhh/react-navigation-shared-element");
     expect(manifest.publishConfig).toEqual({
       access: "restricted",
       registry: "https://npm.pkg.github.com",
     });
-    expect(manifest.version).toBe("4.0.0-rc.2");
+    expect(manifest.version).toBe("4.0.0-rc.3");
     expect(manifest.repository.url).toContain(
       "hwhh/react-navigation-shared-element"
     );

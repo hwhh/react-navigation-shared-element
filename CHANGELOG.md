@@ -5,6 +5,17 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 `4.0.0-rc.1` section are inherited from upstream
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element).
 
+## [4.0.0-rc.3] - 2026-07-13
+
+### Fixed
+
+- Native-stack sessions now retain an already-captured destination across a
+  transient null registry publication. Exact non-null identity or generation
+  changes still invalidate the session, preserving stale-node protection.
+- The coordinator now requires core `0.9.0-rc0-fabric.4`, whose Android host
+  distinguishes native-only detach from final Fabric disposal without redundant
+  teardown events.
+
 ## [4.0.0-rc.2] - 2026-07-13
 
 ### Changed
