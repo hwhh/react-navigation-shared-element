@@ -20,3 +20,19 @@ export type {
   SharedTransitionPhase,
   SharedTransitionRequest,
 } from "./types";
+export {
+  useSharedTransitionRemoval,
+  type SharedTransitionRemovalDescriptor,
+  type SharedTransitionRemovalHandle,
+  type SharedTransitionRemovalPolicy,
+  type SharedTransitionRemovalPolicyRequest,
+} from "./navigation";
+export {
+  useSharedTransitionPublicationGate,
+  type SharedTransitionPublicationGate,
+  type SharedTransitionPublicationGateOptions,
+} from "./publication";
+export {
+  coordinatedSharedTransitionNativeStackOptions,
+  sharedTransitionNativeStackOptions,
+} from "./options";

@@ -3,7 +3,7 @@ import type {
   SharedElementAnimation,
   SharedElementNode,
   SharedElementResize,
-} from "react-native-shared-element";
+} from "@hwhh/react-native-shared-element";
 
 export type SharedTransitionDirection = "open" | "close";
 

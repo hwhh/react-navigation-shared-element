@@ -1,11 +1,11 @@
-import * as React from "react";
-import { StyleSheet, type StyleProp, type ViewStyle } from "react-native";
-import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import {
   SharedElement as PrimitiveSharedElement,
   type SharedElementNode,
   type SharedElementProps as PrimitiveSharedElementProps,
-} from "react-native-shared-element";
+} from "@hwhh/react-native-shared-element";
+import * as React from "react";
+import { StyleSheet, type StyleProp, type ViewStyle } from "react-native";
+import Animated, { useAnimatedStyle } from "react-native-reanimated";
 
 import {
   SceneContext,

@@ -1,16 +1,10 @@
 import * as React from "react";
-import {
-  View,
-  Text,
-  ScrollView,
-  Pressable,
-  StyleSheet,
-} from "react-native";
+import { View, Text, ScrollView, Pressable, StyleSheet } from "react-native";
 import { NavigationContainer } from "@react-navigation/native";
 import {
   createSharedElementStackNavigator,
   SharedElement,
-} from "react-navigation-shared-element";
+} from "@hwhh/react-navigation-shared-element";
 
 /**
  * Screen B — BINDING smoke test. Uses createSharedElementStackNavigator (the JS
@@ -89,7 +83,9 @@ function DetailScreen({ route, navigation }: any) {
 // shared-element look (the element flies; the card doesn't slide) AND required on
 // RN 0.86 Android new-arch, whose synchronous-mount transform override asserts on
 // the default slide interpolator's animated `transform`.
-const fadeCard = ({ current }: any) => ({ cardStyle: { opacity: current.progress } });
+const fadeCard = ({ current }: any) => ({
+  cardStyle: { opacity: current.progress },
+});
 
 export default function BindingStackScreen() {
   return (

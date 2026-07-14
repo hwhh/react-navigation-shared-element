@@ -13,7 +13,7 @@ import {
   nodeFromRef,
   SharedElementNode,
   SharedElementOnMeasureEvent,
-} from "react-native-shared-element";
+} from "@hwhh/react-native-shared-element";
 
 /**
  * Screen A — DIRECT primitive test. NO navigator.

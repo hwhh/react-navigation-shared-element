@@ -1,0 +1,51 @@
+name: Publish GitHub Package
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.15.0
+          cache: yarn
+          registry-url: https://npm.pkg.github.com
+          scope: "@hwhh"
+      - run: corepack enable
+      - run: yarn install --immutable --mode=skip-build
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN || github.token }}
+      - name: Verify tag matches package version
+        shell: bash
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          test "${GITHUB_REF_NAME}" = "v${VERSION}"
+      - run: yarn verify
+      - name: Publish
+        shell: bash
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          if [[ "${VERSION}" == *-* ]]; then
+            DIST_TAG=prerelease
+          else
+            DIST_TAG=latest
+          fi
+          npm publish --ignore-scripts --access restricted --tag "${DIST_TAG}"
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}

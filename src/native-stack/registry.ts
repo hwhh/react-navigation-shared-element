@@ -1,4 +1,4 @@
-import type { SharedElementNode } from "react-native-shared-element";
+import type { SharedElementNode } from "@hwhh/react-native-shared-element";
 
 import type { ExactSharedElementNode, SharedElementIdentity } from "./types";
 

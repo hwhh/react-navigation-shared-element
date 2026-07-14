@@ -21,14 +21,34 @@ const exportPaths = [
   ),
 ];
 
-const coreVersion = manifest.peerDependencies?.["react-native-shared-element"];
+const CORE_PACKAGE = "@hwhh/react-native-shared-element";
+const coreVersion = manifest.peerDependencies?.[CORE_PACKAGE];
 invariant(
   typeof coreVersion === "string" && coreVersion.length > 0,
-  "react-native-shared-element must be an explicit peer dependency"
+  `${CORE_PACKAGE} must be an explicit peer dependency`
 );
 invariant(
-  manifest.devDependencies?.["react-native-shared-element"] === coreVersion,
+  manifest.devDependencies?.[CORE_PACKAGE] === coreVersion,
   "The development core version must exactly match the published peer protocol"
+);
+invariant(
+  manifest.name === "@hwhh/react-navigation-shared-element",
+  "The GitHub package must use its owner scope"
+);
+invariant(
+  manifest.publishConfig?.registry === "https://npm.pkg.github.com" &&
+    manifest.publishConfig?.access === "restricted",
+  "Private releases must target restricted GitHub Packages"
+);
+invariant(
+  manifest.peerDependencies?.["@react-navigation/native"] &&
+    !manifest.peerDependenciesMeta?.["@react-navigation/native"]?.optional,
+  "Native-stack coordination requires @react-navigation/native"
+);
+invariant(
+  manifest.peerDependencies?.["@react-navigation/native-stack"] &&
+    manifest.devDependencies?.["@react-navigation/native-stack"],
+  "Native-stack option types require an explicit native-stack dependency"
 );
 invariant(
   manifest.engines?.node === ">=20.19.4",
@@ -90,9 +110,22 @@ for (const path of [
   "LICENSE.md",
   "src/native-stack/SharedTransitionProvider.tsx",
   "src/native-stack/components.tsx",
+  "src/native-stack/navigation.tsx",
+  "src/native-stack/options.ts",
+  "src/native-stack/publication.ts",
   "docs/NATIVE_STACK.md",
 ]) {
   invariant(packedFiles.has(path), `Package tarball is missing: ${path}`);
+}
+
+for (const workflow of [
+  ".github/workflows/ci.yml",
+  ".github/workflows/publish.yml",
+]) {
+  invariant(
+    existsSync(workflow),
+    `Repository workflow is missing: ${workflow}`
+  );
 }
 
 for (const forbidden of [

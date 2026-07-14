@@ -1,8 +1,8 @@
-import * as React from "react";
 import {
   SharedElement as RawSharedElement,
   SharedElementProps as RawSharedElementProps,
-} from "react-native-shared-element";
+} from "@hwhh/react-native-shared-element";
+import * as React from "react";
 
 import SharedElementSceneContext from "./SharedElementSceneContext";
 import SharedElementSceneData from "./SharedElementSceneData";

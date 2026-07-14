@@ -1,0 +1,396 @@
+import type { NavigationAction } from "@react-navigation/native";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
+
+import {
+  type SharedTransitionRemovalDescriptor,
+  type SharedTransitionRemovalHandle,
+  type SharedTransitionRemovalPolicy,
+  useSharedTransitionRemoval,
+} from "../native-stack/navigation";
+import type { SharedTransitionRequest } from "../native-stack/types";
+
+(
+  globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+type PreventRemoveCallback = (options: {
+  data: { action: NavigationAction };
+}) => void;
+
+let mockPreventRemove: PreventRemoveCallback | undefined;
+let mockFocused = true;
+let mockRequest: SharedTransitionRequest | undefined;
+let mockRemovalHandle: SharedTransitionRemovalHandle | undefined;
+let mockDeferredCallbacks = new Set<() => void>();
+const mockDispatch = jest.fn();
+const mockCancelDeferred = jest.fn();
+const mockBegin = jest.fn((request: SharedTransitionRequest) => {
+  mockRequest = request;
+  return true;
+});
+const mockDeferUntilIdle = jest.fn((callback: () => void) => {
+  mockDeferredCallbacks.add(callback);
+  return () => {
+    mockCancelDeferred();
+    mockDeferredCallbacks.delete(callback);
+  };
+});
+
+jest.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ dispatch: mockDispatch }),
+  useIsFocused: () => mockFocused,
+  usePreventRemove: (enabled: boolean, callback: PreventRemoveCallback) => {
+    mockPreventRemove = enabled ? callback : undefined;
+  },
+}));
+
+jest.mock("../native-stack/components", () => ({
+  useSharedTransition: () => ({
+    begin: mockBegin,
+    deferUntilIdle: mockDeferUntilIdle,
+  }),
+}));
+
+const descriptor: SharedTransitionRemovalDescriptor = {
+  fromRoute: "detail:1",
+  toRoute: "list:1",
+  elements: ["expense:1:surface"],
+  duration: 520,
+};
+
+function Probe({
+  transition,
+  policy,
+}: {
+  transition?: SharedTransitionRemovalDescriptor;
+  policy?: SharedTransitionRemovalPolicy;
+}) {
+  mockRemovalHandle = useSharedTransitionRemoval(transition, policy);
+  return null;
+}
+
+function remove(action: NavigationAction) {
+  act(() => mockPreventRemove?.({ data: { action } }));
+}
+
+describe("useSharedTransitionRemoval", () => {
+  let tree: ReactTestRenderer;
+
+  beforeEach(() => {
+    mockPreventRemove = undefined;
+    mockFocused = true;
+    mockRequest = undefined;
+    mockRemovalHandle = undefined;
+    mockDeferredCallbacks = new Set();
+    mockDispatch.mockReset();
+    mockCancelDeferred.mockReset();
+    mockBegin.mockReset();
+    mockBegin.mockImplementation((request: SharedTransitionRequest) => {
+      mockRequest = request;
+      return true;
+    });
+    mockDeferUntilIdle.mockReset();
+    mockDeferUntilIdle.mockImplementation((callback: () => void) => {
+      mockDeferredCallbacks.add(callback);
+      return () => {
+        mockCancelDeferred();
+        mockDeferredCallbacks.delete(callback);
+      };
+    });
+    act(() => {
+      tree = create(<Probe transition={descriptor} />);
+    });
+  });
+
+  afterEach(() => {
+    act(() => tree.unmount());
+  });
+
+  it("replays the exact intercepted action at most once", () => {
+    const action = { type: "POP", payload: { count: 2 } } as NavigationAction;
+    Object.defineProperty(action, "visitedRouteKeys", {
+      value: ["detail:1"],
+      enumerable: false,
+    });
+
+    remove(action);
+
+    expect(mockBegin).toHaveBeenCalledWith({
+      direction: "close",
+      ...descriptor,
+      action: expect.any(Function),
+      fallback: expect.any(Function),
+    });
+    act(() => {
+      mockRequest?.action();
+      mockRequest?.fallback?.();
+      mockRequest?.action();
+    });
+    expect(mockDispatch).toHaveBeenCalledTimes(1);
+    expect(mockDispatch).toHaveBeenCalledWith(action);
+    expect(mockDispatch.mock.calls[0][0]).toBe(action);
+    expect(
+      (
+        mockDispatch.mock.calls[0][0] as NavigationAction & {
+          visitedRouteKeys: string[];
+        }
+      ).visitedRouteKeys
+    ).toEqual(["detail:1"]);
+  });
+
+  it("gives a removal policy exclusive ownership until it settles", () => {
+    let policyRequest: Parameters<SharedTransitionRemovalPolicy>[0] | undefined;
+    const policy: SharedTransitionRemovalPolicy = (request) => {
+      policyRequest = request;
+      return "handled";
+    };
+    act(() => tree.update(<Probe transition={descriptor} policy={policy} />));
+    const first = { type: "GO_BACK" } as NavigationAction;
+
+    remove(first);
+    remove({ type: "GO_BACK" } as NavigationAction);
+    expect(mockBegin).not.toHaveBeenCalled();
+    expect(policyRequest?.action).toBe(first);
+
+    act(() => policyRequest?.proceed());
+    expect(mockBegin).toHaveBeenCalledTimes(1);
+    act(() => {
+      policyRequest?.proceed();
+      policyRequest?.cancel();
+      mockRequest?.action();
+    });
+    expect(mockDispatch).toHaveBeenCalledTimes(1);
+    expect(mockDispatch).toHaveBeenCalledWith(first);
+  });
+
+  it("retries once at idle then falls back without recursive scheduling", () => {
+    mockBegin.mockReturnValue(false);
+    const action = { type: "POP_TO_TOP" } as NavigationAction;
+
+    remove(action);
+    expect(mockBegin).toHaveBeenCalledTimes(1);
+    expect(mockDeferUntilIdle).toHaveBeenCalledTimes(1);
+    expect(mockDeferredCallbacks.size).toBe(1);
+
+    const retry = [...mockDeferredCallbacks][0];
+    act(() => retry());
+    act(() => retry());
+
+    expect(mockBegin).toHaveBeenCalledTimes(2);
+    expect(mockDeferUntilIdle).toHaveBeenCalledTimes(1);
+    expect(mockDispatch).toHaveBeenCalledTimes(1);
+    expect(mockDispatch).toHaveBeenCalledWith(action);
+  });
+
+  it("lets the idle retry claim the transition when ownership clears", () => {
+    mockBegin.mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const action = { type: "GO_BACK" } as NavigationAction;
+
+    remove(action);
+    act(() => [...mockDeferredCallbacks][0]());
+    expect(mockDispatch).not.toHaveBeenCalled();
+    const retriedRequest = mockBegin.mock.calls[1][0];
+    expect(retriedRequest).toBeDefined();
+
+    act(() => retriedRequest.action());
+    expect(mockDispatch).toHaveBeenCalledTimes(1);
+    expect(mockDispatch).toHaveBeenCalledWith(action);
+  });
+
+  it("uses one bypass for a destination that was intentionally removed", () => {
+    const bypassed = { type: "GO_BACK" } as NavigationAction;
+    act(() => mockRemovalHandle?.skipNextRemoval());
+    remove(bypassed);
+
+    expect(mockBegin).not.toHaveBeenCalled();
+    expect(mockDispatch).toHaveBeenCalledWith(bypassed);
+
+    remove({ type: "GO_BACK" } as NavigationAction);
+    expect(mockBegin).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not guard without a descriptor or policy", () => {
+    act(() => tree.update(<Probe />));
+
+    expect(mockPreventRemove).toBeUndefined();
+    expect(mockBegin).not.toHaveBeenCalled();
+    expect(mockDispatch).not.toHaveBeenCalled();
+  });
+
+  it("lets a standalone policy proceed through ordinary navigation", () => {
+    const policy = jest.fn(() => "continue" as const);
+    act(() => tree.update(<Probe policy={policy} />));
+    const action = { type: "GO_BACK" } as NavigationAction;
+
+    remove(action);
+
+    expect(policy).toHaveBeenCalledTimes(1);
+    expect(mockBegin).not.toHaveBeenCalled();
+    expect(mockDispatch).toHaveBeenCalledTimes(1);
+    expect(mockDispatch).toHaveBeenCalledWith(action);
+  });
+
+  it("uses ordinary navigation when the descriptor route is unfocused", () => {
+    mockFocused = false;
+    act(() => tree.update(<Probe transition={descriptor} />));
+    const action = { type: "GO_BACK" } as NavigationAction;
+
+    remove(action);
+
+    expect(mockBegin).not.toHaveBeenCalled();
+    expect(mockDispatch).toHaveBeenCalledWith(action);
+  });
+
+  it("releases policy ownership after cancellation", () => {
+    let cancel: (() => void) | undefined;
+    const policy: SharedTransitionRemovalPolicy = (request) => {
+      cancel = request.cancel;
+      return "handled";
+    };
+    act(() => tree.update(<Probe transition={descriptor} policy={policy} />));
+
+    remove({ type: "GO_BACK" } as NavigationAction);
+    remove({ type: "POP" } as NavigationAction);
+    expect(mockBegin).not.toHaveBeenCalled();
+    act(() => cancel?.());
+
+    act(() => tree.update(<Probe transition={descriptor} />));
+    remove({ type: "GO_BACK" } as NavigationAction);
+    expect(mockBegin).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels asynchronous policy ownership when the descriptor changes", () => {
+    let staleProceed: (() => void) | undefined;
+    const policy: SharedTransitionRemovalPolicy = (request) => {
+      staleProceed = request.proceed;
+      return "handled";
+    };
+    act(() => tree.update(<Probe transition={descriptor} policy={policy} />));
+    remove({ type: "GO_BACK" } as NavigationAction);
+
+    act(() =>
+      tree.update(
+        <Probe transition={{ ...descriptor, fromRoute: "detail:2" }} />
+      )
+    );
+    act(() => staleProceed?.());
+
+    expect(mockBegin).not.toHaveBeenCalled();
+    expect(mockDispatch).not.toHaveBeenCalled();
+  });
+
+  it("releases policy ownership when the policy throws", () => {
+    const error = new Error("editor policy failed");
+    const policy: SharedTransitionRemovalPolicy = () => {
+      throw error;
+    };
+    act(() => tree.update(<Probe transition={descriptor} policy={policy} />));
+
+    expect(() => remove({ type: "GO_BACK" } as NavigationAction)).toThrow(
+      error
+    );
+    act(() => tree.update(<Probe transition={descriptor} />));
+    remove({ type: "GO_BACK" } as NavigationAction);
+    expect(mockBegin).toHaveBeenCalledTimes(1);
+  });
+
+  it("suppresses a second removal while one waits for idle", () => {
+    mockBegin.mockReturnValue(false);
+    const first = { type: "GO_BACK" } as NavigationAction;
+    remove(first);
+    remove({ type: "POP_TO_TOP" } as NavigationAction);
+
+    expect(mockBegin).toHaveBeenCalledTimes(1);
+    expect(mockDeferUntilIdle).toHaveBeenCalledTimes(1);
+    expect(mockDispatch).not.toHaveBeenCalled();
+  });
+
+  it("retains pending ownership across equivalent inline descriptors", () => {
+    mockBegin.mockReturnValue(false);
+    const action = { type: "GO_BACK" } as NavigationAction;
+    remove(action);
+
+    act(() =>
+      tree.update(
+        <Probe
+          transition={{
+            fromRoute: "detail:1",
+            toRoute: "list:1",
+            elements: ["expense:1:surface"],
+            duration: 520,
+          }}
+        />
+      )
+    );
+    expect(mockCancelDeferred).not.toHaveBeenCalled();
+
+    act(() => [...mockDeferredCallbacks][0]());
+    expect(mockBegin).toHaveBeenCalledTimes(2);
+    expect(mockDispatch).toHaveBeenCalledTimes(1);
+    expect(mockDispatch).toHaveBeenCalledWith(action);
+  });
+
+  it("cancels pending ownership when the descriptor changes and ignores stale idle", () => {
+    mockBegin.mockReturnValue(false);
+    const action = { type: "GO_BACK" } as NavigationAction;
+    remove(action);
+    const staleIdle = [...mockDeferredCallbacks][0];
+
+    act(() =>
+      tree.update(
+        <Probe
+          transition={{
+            ...descriptor,
+            fromRoute: "detail:2",
+            elements: ["expense:2:surface"],
+          }}
+        />
+      )
+    );
+    expect(mockCancelDeferred).toHaveBeenCalledTimes(1);
+    act(() => staleIdle());
+
+    expect(mockDispatch).not.toHaveBeenCalled();
+    expect(mockBegin).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels pending ownership on unmount", () => {
+    mockBegin.mockReturnValue(false);
+    remove({ type: "GO_BACK" } as NavigationAction);
+
+    act(() => tree.unmount());
+
+    expect(mockCancelDeferred).toHaveBeenCalledTimes(1);
+    expect(mockDispatch).not.toHaveBeenCalled();
+  });
+
+  it("handles a synchronous idle retry without retaining stale cancellation", () => {
+    mockBegin.mockReturnValue(false);
+    mockDeferUntilIdle.mockImplementation((callback: () => void) => {
+      callback();
+      return mockCancelDeferred;
+    });
+    const action = { type: "GO_BACK" } as NavigationAction;
+
+    remove(action);
+    act(() => tree.update(<Probe transition={{ ...descriptor }} />));
+
+    expect(mockBegin).toHaveBeenCalledTimes(2);
+    expect(mockDispatch).toHaveBeenCalledTimes(1);
+    expect(mockDispatch).toHaveBeenCalledWith(action);
+    expect(mockCancelDeferred).not.toHaveBeenCalled();
+  });
+
+  it("preserves removal when idle scheduling itself fails", () => {
+    mockBegin.mockReturnValue(false);
+    mockDeferUntilIdle.mockImplementation(() => {
+      throw new Error("idle queue unavailable");
+    });
+    const action = { type: "GO_BACK" } as NavigationAction;
+
+    remove(action);
+
+    expect(mockDispatch).toHaveBeenCalledTimes(1);
+    expect(mockDispatch).toHaveBeenCalledWith(action);
+  });
+});

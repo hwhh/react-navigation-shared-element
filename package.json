@@ -1,5 +1,5 @@
 {
-  "name": "react-navigation-shared-element",
+  "name": "@hwhh/react-navigation-shared-element",
   "version": "4.0.0-rc.1",
   "description": "Fabric shared-element coordinator for native-stack with a legacy React Navigation JS-stack adapter",
   "main": "build/index.js",
@@ -43,8 +43,8 @@
     "changelog": "conventional-changelog -p angular -i CHANGELOG.md -s"
   },
   "publishConfig": {
-    "access": "public",
-    "registry": "https://registry.npmjs.org/"
+    "access": "restricted",
+    "registry": "https://npm.pkg.github.com"
   },
   "keywords": [
     "react-navigation-shared-element",
@@ -76,12 +76,15 @@
   "devDependencies": {
     "@babel/core": "7.29.7",
     "@commitlint/config-conventional": "^15.0.0",
+    "@hwhh/react-native-shared-element": "0.9.0-rc0-fabric.3",
     "@react-native/metro-config": "0.86.0",
     "@react-navigation/native": "8.0.0-alpha.35",
+    "@react-navigation/native-stack": "8.0.0-alpha.40",
     "@react-navigation/stack": "8.0.0-alpha.44",
     "@types/jest": "^29.5.12",
     "@types/node": "^20.11.0",
     "@types/react": "^19.0.0",
+    "@types/react-test-renderer": "^19.1.0",
     "commitlint": "^15.0.0",
     "conventional-changelog-cli": "^2.1.1",
     "eslint": "^8.30.0",
@@ -94,13 +97,15 @@
     "react-native-reanimated": "4.5.0",
     "react-native-safe-area-context": "5.7.0",
     "react-native-screens": "4.25.2",
-    "react-native-shared-element": "0.9.0-rc0-fabric.3",
     "react-native-worklets": "0.10.0",
+    "react-test-renderer": "19.2.3",
     "ts-jest": "^29.1.2",
     "typescript": "^5.3.0"
   },
   "peerDependencies": {
+    "@hwhh/react-native-shared-element": "0.9.0-rc0-fabric.3",
     "@react-navigation/native": "^7.0.0 || >=8.0.0-alpha.0 <9.0.0",
+    "@react-navigation/native-stack": "^7.0.0 || >=8.0.0-alpha.0 <9.0.0",
     "@react-navigation/stack": "^7.0.0 || >=8.0.0-alpha.0 <9.0.0",
     "react": ">=19.2.0 <20",
     "react-native": ">=0.86.0 <0.87.0",
@@ -108,11 +113,10 @@
     "react-native-reanimated": ">=4.5.0 <5",
     "react-native-safe-area-context": ">=5.5.0",
     "react-native-screens": ">=4.25.0 <5",
-    "react-native-shared-element": "0.9.0-rc0-fabric.3",
     "react-native-worklets": ">=0.10.0 <1"
   },
   "peerDependenciesMeta": {
-    "@react-navigation/native": {
+    "@react-navigation/native-stack": {
       "optional": true
     },
     "@react-navigation/stack": {

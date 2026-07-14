@@ -1,4 +1,4 @@
-# Shared element for React Navigation >= 5.x  <!-- omit in toc -->
+# Shared element for React Navigation >= 5.x <!-- omit in toc -->
 
 This compatibility API targets React Navigation 7/8's JS stack. React Navigation 4 and the historical `build/v4` entry point are not shipped by the RN 0.86 Fabric fork.
 
@@ -14,7 +14,7 @@ This compatibility API targets React Navigation 7/8's JS stack. React Navigation
 Install the latest shared-element libraries.
 
 ```sh
-$ yarn add react-navigation-shared-element react-native-shared-element
+$ yarn add @hwhh/react-navigation-shared-element @hwhh/react-native-shared-element
 ```
 
 Ensure that the [native extensions are linked into your project](https://github.com/IjzerenHein/react-native-shared-element#installation). This will be already done for you when using Expo 👍
@@ -31,8 +31,8 @@ In order to enable shared element transitions, the following steps need to be pe
 
 ```jsx
 // App.js
-import { NavigationContainer } from '@react-navigation/native';
-import { createSharedElementStackNavigator } from 'react-navigation-shared-element';
+import { NavigationContainer } from "@react-navigation/native";
+import { createSharedElementStackNavigator } from "@hwhh/react-navigation-shared-element";
 
 const Stack = createSharedElementStackNavigator();
 
@@ -57,13 +57,13 @@ const App = () => {
 
 ```jsx
 // ListScreen.js
-import { SharedElement } from 'react-navigation-shared-element';
+import { SharedElement } from "@hwhh/react-navigation-shared-element";
 
 class ListScreen extends React.Component {
   renderItem(item) {
     const { navigation } = this.props;
     return (
-      <TouchableOpacity onPress={() => navigation.push('Detail', { item })}>
+      <TouchableOpacity onPress={() => navigation.push("Detail", { item })}>
         <SharedElement id={`item.${item.id}.photo`}>
           <Image source={item.photoUrl} />
         </SharedElement>
@@ -75,7 +75,7 @@ class ListScreen extends React.Component {
 
 ```jsx
 // DetailScreen.js
-const DetailScreen = props => {
+const DetailScreen = (props) => {
   const { item } = props.route.params;
   return (
     <SharedElement id={`item.${item.id}.photo`}>
@@ -118,18 +118,18 @@ In order to trigger shared element transitions between screens, a `sharedElement
 The `sharedElements` function receives 3 arguments
 
 | Argument     | Type      | Description                                                                                                                                      |
-| ------------ | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| ------------ | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | --- |
 | `route`      | `Route`   | Route prop of the current screen. You can use this to get the params of the screen using `route.params`, or the route-name using `route.name`    |
 | `otherRoute` | `Route`   | The route prop of the other screen. You can use this to get the params of that screen using `route.params`, or the route-name using `route.name` |
-| `showing`    | `boolean` | `true` when this screen is being shown, and `false` when this screen is being hidden.                                                            |  |
+| `showing`    | `boolean` | `true` when this screen is being shown, and `false` when this screen is being hidden.                                                            |     |
 
 The return value should be either `undefined` or an array of shared-element configs or identifiers. Specifying a string-identifier is shorthand for `[{id: 'myid'}]`.
 
 **Basic example**
 
 ```jsx
-import { NavigationContainer } from '@react-navigation/native';
-import { createSharedElementStackNavigator } from 'react-navigation-shared-element';
+import { NavigationContainer } from "@react-navigation/native";
+import { createSharedElementStackNavigator } from "@hwhh/react-navigation-shared-element";
 
 const Stack = createSharedElementStackNavigator();
 
@@ -161,7 +161,7 @@ If you only want to show a transition when pushing from a particular screen, the
   name="Detail"
   component={DetailScreen}
   sharedElements={(route, otherRoute, showing) => {
-    if (otherRoute.name === 'List' && showing) {
+    if (otherRoute.name === "List" && showing) {
       const { item } = route.params;
       return [`item.${item.id}.photo`];
     }
@@ -182,7 +182,7 @@ If the source- and target elements are visually distinct, the consider using a c
     return [
       {
         id: `item.${item.id}.photo`,
-        animation: 'fade',
+        animation: "fade",
         // resize: 'clip'
         // align: ''left-top'
       },
@@ -234,10 +234,10 @@ DetailScreen.sharedElements = (route, otherRoute, showing) => {
 
 The following fields can be specified in a config item
 
-| Field       | Type                                    | Description                                                                                                                                                      |
-| ----------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`        | `string`                                | Id that corresponds to the `id` specified in the `<SharedElement>` component                                                                                     |
-| `otherId`   | `string`                                | Optional id that corresponds to the `id` specified in the other screen.                                                                                          |
+| Field       | Type                                        | Description                                                                                                                                                      |
+| ----------- | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --- |
+| `id`        | `string`                                    | Id that corresponds to the `id` specified in the `<SharedElement>` component                                                                                     |
+| `otherId`   | `string`                                    | Optional id that corresponds to the `id` specified in the other screen.                                                                                          |
 | `animation` | `move` \| `fade` \| `fade-in` \| `fade-out` | Type of animation to perform (default = `move`), [see SharedElementAnimation](https://github.com/hwhh/react-native-shared-element-fabric#sharedelementanimation) |
-| `resize`    | `auto` \| `stretch` \| `clip` \| `none` | Resize behavior of the transition (default = `auto`), [see SharedElementResize](https://github.com/IjzerenHein/react-native-shared-element#sharedelementresize)  |
-| `align`     | `auto` \| `left-top` \| `...`           | Align behavior of the transition (default = `auto`), [see SharedElementAlign](https://github.com/IjzerenHein/react-native-shared-element#sharedelementalign)     |  |
+| `resize`    | `auto` \| `stretch` \| `clip` \| `none`     | Resize behavior of the transition (default = `auto`), [see SharedElementResize](https://github.com/IjzerenHein/react-native-shared-element#sharedelementresize)  |
+| `align`     | `auto` \| `left-top` \| `...`               | Align behavior of the transition (default = `auto`), [see SharedElementAlign](https://github.com/IjzerenHein/react-native-shared-element#sharedelementalign)     |     |

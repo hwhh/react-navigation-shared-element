@@ -1,6 +1,6 @@
+import type { SharedElementNode } from "@hwhh/react-native-shared-element";
 import * as React from "react";
 import type { SharedValue } from "react-native-reanimated";
-import type { SharedElementNode } from "react-native-shared-element";
 
 import type { CancelDeferredCallback } from "./idleQueue";
 import type { RegistrationOwner } from "./registry";

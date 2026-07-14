@@ -1,12 +1,12 @@
 # Native-stack shared-element coordinator
 
-`react-navigation-shared-element/native-stack` coordinates the Fabric shared-element primitive around navigation
+`@hwhh/react-navigation-shared-element/native-stack` coordinates the Fabric shared-element primitive around navigation
 actions owned by your app. It does not wrap `@react-navigation/native-stack`, read navigator internals, or use React
 Native `Animated`.
 
 The division of responsibility is deliberate:
 
-- `react-native-shared-element` captures, measures, renders, hides, and restores exact native nodes.
+- `@hwhh/react-native-shared-element` captures, measures, renders, hides, and restores exact native nodes.
 - Reanimated 4 supplies one UI-thread `SharedValue<number>` for every element in a session.
 - This package owns the deterministic capture/readiness/restoration protocol.
 - `Scene` composes the incoming/outgoing route opacity from that same Reanimated clock.
@@ -17,8 +17,9 @@ The division of responsibility is deliberate:
 ## Requirements
 
 - React Native 0.86 with Fabric enabled.
-- `react-native-shared-element 0.9.0-rc0-fabric.3` with the exact endpoint lifecycle protocol and `./reanimated` entry point.
+- `@hwhh/react-native-shared-element 0.9.0-rc0-fabric.3` with the exact endpoint lifecycle protocol and `./reanimated` entry point.
 - `react-native-reanimated >=4.5 <5` and `react-native-worklets >=0.10 <1`.
+- `react-native-screens >=4.25 <5` for the iOS `FullWindowOverlay` presentation plane.
 - A native-stack route whose competing navigator animation and interactive gesture are disabled while this coordinator
   owns the transition. Coordinated destination screens must use `presentation: "transparentModal"` so native-stack
   retains the previous route as the compositor backing surface.
@@ -64,7 +65,7 @@ import {
   Scene,
   SharedElement,
   useSharedTransition,
-} from "react-navigation-shared-element/native-stack";
+} from "@hwhh/react-navigation-shared-element/native-stack";
 
 const Stack = createNativeStackNavigator();
 
@@ -162,6 +163,80 @@ function ExpenseDetail({ route, navigation }) {
   );
 }
 ```
+
+## Native-stack integration helpers
+
+Ordinary routes should retain native-stack's standard animation, presentation, header, and gesture. Apply the
+coordinated options only while a route has a shared-transition descriptor:
+
+```tsx
+import {
+  coordinatedSharedTransitionNativeStackOptions,
+  sharedTransitionNativeStackOptions,
+} from "@hwhh/react-navigation-shared-element/native-stack";
+
+<Stack.Screen
+  name="Expense"
+  component={ExpenseDetail}
+  options={({ route }) =>
+    sharedTransitionNativeStackOptions(route.params.transition != null, {
+      animation: "default",
+      headerShown: true,
+    })
+  }
+/>;
+```
+
+`coordinatedSharedTransitionNativeStackOptions` is the immutable coordinated preset used by the helper. It disables
+the competing navigator animation and gesture, hides the native header, retains the source with `transparentModal`,
+and keeps the native-stack content surface transparent.
+
+### Coordinating every removal path
+
+`useSharedTransitionRemoval` intercepts header buttons, hardware back, `goBack`, `pop`, and multi-pop actions through
+React Navigation's removal guard. It replays the exact intercepted action object at most once, so guarded multi-pops
+retain React Navigation's private visited-route metadata.
+
+```tsx
+const removal = useSharedTransitionRemoval(
+  transition && {
+    fromRoute: transition.detailScene,
+    toRoute: transition.listScene,
+    elements: [transition.elementId],
+    duration: 520,
+  },
+  editorRemovalPolicy
+);
+
+// If a destructive operation deleted the destination intentionally:
+removal.skipNextRemoval();
+navigation.goBack();
+```
+
+A removal policy receives `{ action, proceed, cancel }` and returns `"continue"` or `"handled"`. Returning
+`"handled"` transfers ownership to the policy until it calls `proceed` or `cancel`; repeated removal attempts are
+ignored during that ownership window. If the coordinator is busy, the hook retries once at committed idle and then
+falls back to the original removal without recursive scheduling.
+
+### Publishing remote state safely
+
+`useSharedTransitionPublicationGate({ routeKey, entityKey })` lets data loaders prevent a result from replacing pixels
+while native endpoints are captured, animated, or restored:
+
+```tsx
+const gate = useSharedTransitionPublicationGate({
+  routeKey: route.key,
+  entityKey: expenseId,
+});
+
+const generation = gate.beginRequest();
+const response = await fetchExpense(expenseId);
+const published = await gate.publish(generation, () => setExpense(response));
+```
+
+Only the latest generation for the separately compared route and entity keys may publish. Blur, key changes, unmount,
+or a newer request cancel queued work and resolve it as `false`. Publication exceptions reject the promise and do not
+poison the next request.
 
 ## Request contract
 

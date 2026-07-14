@@ -1,3 +1,5 @@
+import { type SharedElementNode } from "@hwhh/react-native-shared-element";
+import { ReanimatedSharedElementTransition } from "@hwhh/react-native-shared-element/reanimated";
 import * as React from "react";
 import { AccessibilityInfo, Platform, StyleSheet, View } from "react-native";
 import {
@@ -10,8 +12,6 @@ import {
   withTiming,
 } from "react-native-reanimated";
 import { FullWindowOverlay } from "react-native-screens";
-import { type SharedElementNode } from "react-native-shared-element";
-import { ReanimatedSharedElementTransition } from "react-native-shared-element/reanimated";
 
 import { CoordinatorContext, type CoordinatorContextValue } from "./context";
 import { IdleCallbackQueue } from "./idleQueue";

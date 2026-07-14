@@ -1,20 +1,20 @@
-# react-navigation-shared-element
+# @hwhh/react-navigation-shared-element
 
 React Navigation bindings for
-[`react-native-shared-element`](https://github.com/hwhh/react-native-shared-element-fabric) —
+[`@hwhh/react-native-shared-element`](https://github.com/hwhh/react-native-shared-element-fabric) —
 shared-element transitions for both app-owned native stacks and the legacy JS Stack Navigator. 💫
 
 This is a **New-Architecture (Fabric)** fork of the original
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element)
 by Hein Rutjes, updated for **React Navigation v7/v8** and **React Native 0.86 / New Architecture**.
 It contains the navigator-neutral native-stack coordinator and the legacy JS-stack binding; their native primitive lives at
-[`react-native-shared-element`](https://github.com/hwhh/react-native-shared-element-fabric)
+[`@hwhh/react-native-shared-element`](https://github.com/hwhh/react-native-shared-element-fabric)
 (`0.9.0-rc0-fabric.3`).
 
 The package has two explicit, non-overlapping entry points:
 
-- `react-navigation-shared-element/native-stack` is the navigator-neutral Fabric coordinator for new code. The app owns its native-stack and passes navigation actions to the coordinator.
-- `react-navigation-shared-element/js-stack` is the legacy `@react-navigation/stack` adapter. The root export remains an alias of this API for compatibility.
+- `@hwhh/react-navigation-shared-element/native-stack` is the navigator-neutral Fabric coordinator for new code. The app owns its native-stack and passes navigation actions to the coordinator.
+- `@hwhh/react-navigation-shared-element/js-stack` is the legacy `@react-navigation/stack` adapter. The root export remains an alias of this API for compatibility.
 
 See [Native-stack coordinator](./docs/NATIVE_STACK.md) for the new architecture and complete API.
 
@@ -40,18 +40,30 @@ internally (`focusedRoute` / `prevFocusedRoute`); consumers don't need to do any
 - **React Native 0.86** with the **New Architecture (Fabric)** enabled. Paper is not shipped or supported.
 - **iOS 16.4+**, **C++20** (inherited from the primitive).
 - The native primitive
-  [`react-native-shared-element`](https://github.com/hwhh/react-native-shared-element-fabric)
+  [`@hwhh/react-native-shared-element`](https://github.com/hwhh/react-native-shared-element-fabric)
   must be installed and building. It uses
   codegen (`codegenConfig` name `RNSharedElementSpec`); its `package.json` `"react-native"` field points at `src` so
   Metro bundles the **typed** codegen spec. Do not ship only the tsc-compiled spec — types get stripped and the Fabric
   view config can't be generated.
-- The `./native-stack` entry point additionally requires Reanimated 4.5+ and Worklets 0.10+. The root and `./js-stack`
-  entry points do not load them.
+- The `./native-stack` entry point additionally requires Reanimated 4.5+, Worklets 0.10+, and
+  `react-native-screens` 4.25+. The root and `./js-stack` entry points do not load Reanimated or Worklets.
 
 ## Installation
 
+These private packages are hosted on GitHub Packages. Configure an environment-provided token with `read:packages`
+(and repository access) before installing; never commit the token:
+
+```yaml
+# .yarnrc.yml
+npmScopes:
+  hwhh:
+    npmAlwaysAuth: true
+    npmAuthToken: "${NODE_AUTH_TOKEN}"
+    npmRegistryServer: "https://npm.pkg.github.com"
+```
+
 ```sh
-yarn add react-navigation-shared-element react-native-shared-element
+yarn add @hwhh/react-navigation-shared-element @hwhh/react-native-shared-element
 ```
 
 For the native-stack coordinator, also install the animation clock:
@@ -65,21 +77,23 @@ yarn add react-native-reanimated react-native-worklets
 Peer requirements are entry-point specific. JS-stack-only peers are marked optional at the package level so native-stack
 consumers do not install a second navigator:
 
-| Peer                             | Range                | Notes                                                              |
-| -------------------------------- | -------------------- | ------------------------------------------------------------------ |
-| `@react-navigation/native`       | 7 / 8                | Required by `./js-stack`; the native-stack app owns its navigator. |
-| `@react-navigation/stack`        | 7 / 8                | Required only by `./js-stack`.                                     |
-| `react-native-shared-element`    | `0.9.0-rc0-fabric.3` | Exact Fabric lifecycle/capture protocol required by this release.  |
-| `react-native-gesture-handler`   | `>=2.28`             | Required only by `./js-stack`; Expo 57's 2.32 line is supported.   |
-| `react-native-safe-area-context` | `>=5.5`              | Required only by `./js-stack`.                                     |
-| `react-native-screens`           | `>=4.25 <5`          | Required only by `./js-stack`.                                     |
-| `react` / `react-native`         | RN 0.86              | New Architecture.                                                  |
-| `react-native-reanimated`        | 4.5+                 | Required only by `./native-stack`.                                 |
-| `react-native-worklets`          | 0.10+                | Required only by `./native-stack`.                                 |
+| Peer                                | Range                | Notes                                                             |
+| ----------------------------------- | -------------------- | ----------------------------------------------------------------- |
+| `@react-navigation/native`          | 7 / 8                | Required by both adapter entry points.                            |
+| `@react-navigation/native-stack`    | 7 / 8                | Required by native-stack option helpers.                          |
+| `@react-navigation/stack`           | 7 / 8                | Required only by `./js-stack`.                                    |
+| `@hwhh/react-native-shared-element` | `0.9.0-rc0-fabric.3` | Exact Fabric lifecycle/capture protocol required by this release. |
+| `react-native-gesture-handler`      | `>=2.28`             | Required only by `./js-stack`; Expo 57's 2.32 line is supported.  |
+| `react-native-safe-area-context`    | `>=5.5`              | Required only by `./js-stack`.                                    |
+| `react-native-screens`              | `>=4.25 <5`          | Required by both adapters; native-stack uses `FullWindowOverlay`. |
+| `react` / `react-native`            | RN 0.86              | New Architecture.                                                 |
+| `react-native-reanimated`           | 4.5+                 | Required only by `./native-stack`.                                |
+| `react-native-worklets`             | 0.10+                | Required only by `./native-stack`.                                |
 
 ## Native-stack usage
 
-The coordinator exposes `Provider`, `Scene`, `SharedElement`, and `useSharedTransition`. It captures every source before
+The coordinator exposes `Provider`, `Scene`, `SharedElement`, `useSharedTransition`, generic removal/publication hooks,
+and native-stack option helpers. It captures every source before
 dispatching an open, waits for every generation-matched destination, and drives all elements from one Reanimated shared
 value. `Scene` drives the route cross-fade from that same clock, and a retained close route is popped only after the
 shared elements land. Navigation remains app-owned; the package never creates a navigator or dispatches an action twice.
@@ -90,8 +104,14 @@ import {
   Scene,
   SharedElement,
   useSharedTransition,
-} from "react-navigation-shared-element/native-stack";
+} from "@hwhh/react-navigation-shared-element/native-stack";
 ```
+
+Use `sharedTransitionNativeStackOptions(active, regularOptions)` to keep ordinary routes fully native while applying
+the transparent retained-source presentation only to coordinated routes. `useSharedTransitionRemoval` covers custom,
+hardware, header, and multi-pop removals without double dispatch. `useSharedTransitionPublicationGate` holds remote
+state publication until the coordinator is truly idle. Their complete contracts and examples are in
+[docs/NATIVE_STACK.md](./docs/NATIVE_STACK.md).
 
 The complete setup, request contract, failure semantics, deadlines, and native-stack options are documented in
 [docs/NATIVE_STACK.md](./docs/NATIVE_STACK.md).
@@ -110,7 +130,7 @@ Three steps enable a shared-element transition:
 // App.jsx
 import * as React from "react";
 import { NavigationContainer } from "@react-navigation/native";
-import { createSharedElementJSStackNavigator } from "react-navigation-shared-element/js-stack";
+import { createSharedElementJSStackNavigator } from "@hwhh/react-navigation-shared-element/js-stack";
 import ListScreen from "./ListScreen";
 import DetailScreen from "./DetailScreen";
 
@@ -148,7 +168,7 @@ export default function App() {
 // ListScreen.jsx
 import * as React from "react";
 import { FlatList, TouchableOpacity, Image, Text, View } from "react-native";
-import { SharedElement } from "react-navigation-shared-element";
+import { SharedElement } from "@hwhh/react-navigation-shared-element";
 
 const DATA = [
   { id: "1", title: "Aurora", photoUrl: "https://picsum.photos/id/10/600/600" },
@@ -183,7 +203,7 @@ export default function ListScreen({ navigation }) {
 // DetailScreen.jsx
 import * as React from "react";
 import { Image, Text, ScrollView } from "react-native";
-import { SharedElement } from "react-navigation-shared-element";
+import { SharedElement } from "@hwhh/react-navigation-shared-element";
 
 export default function DetailScreen({ route }) {
   const { item } = route.params;
@@ -327,7 +347,7 @@ Return `undefined` (evaluation falls through to the other screen) or an array of
 ## Related packages
 
 - Native primitive:
-  [`react-native-shared-element`](https://github.com/hwhh/react-native-shared-element-fabric)
+  [`@hwhh/react-native-shared-element`](https://github.com/hwhh/react-native-shared-element-fabric)
   `0.9.0-rc0-fabric.3`, exposing `<SharedElement>`, `<SharedElementTransition>`, and
   `nodeFromRef`.
 - Upstream original: [react-native-shared-element](https://github.com/IjzerenHein/react-native-shared-element) & [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element) by Hein Rutjes.

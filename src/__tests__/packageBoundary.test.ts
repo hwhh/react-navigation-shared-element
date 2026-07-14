@@ -56,20 +56,34 @@ describe("package boundary", () => {
   });
 
   it("requires the exact Fabric primitive protocol without claiming native-stack", () => {
-    expect(manifest.peerDependencies["react-native-shared-element"]).toBe(
+    expect(manifest.peerDependencies["@hwhh/react-native-shared-element"]).toBe(
       "0.9.0-rc0-fabric.3"
     );
-    expect(manifest.devDependencies["react-native-shared-element"]).toBe(
+    expect(manifest.devDependencies["@hwhh/react-native-shared-element"]).toBe(
       "0.9.0-rc0-fabric.3"
     );
+    expect(manifest.name).toBe("@hwhh/react-navigation-shared-element");
+    expect(manifest.publishConfig).toEqual({
+      access: "restricted",
+      registry: "https://npm.pkg.github.com",
+    });
     expect(manifest.version).toBe("4.0.0-rc.1");
     expect(manifest.repository.url).toContain(
       "hwhh/react-navigation-shared-element"
     );
     expect(manifest.peerDependencies).toHaveProperty("@react-navigation/stack");
-    expect(manifest.peerDependencies).not.toHaveProperty(
+    expect(manifest.peerDependencies).toHaveProperty(
       "@react-navigation/native-stack"
     );
+    expect(manifest.devDependencies).toHaveProperty(
+      "@react-navigation/native-stack"
+    );
+    expect(manifest.peerDependenciesMeta).not.toHaveProperty(
+      "@react-navigation/native"
+    );
+    expect(
+      manifest.peerDependenciesMeta["@react-navigation/native-stack"]
+    ).toEqual({ optional: true });
     expect(manifest.peerDependencies["react-native-reanimated"]).toBe(
       ">=4.5.0 <5"
     );
@@ -77,7 +91,6 @@ describe("package boundary", () => {
       optional: true,
     });
     for (const peer of [
-      "@react-navigation/native",
       "@react-navigation/stack",
       "react-native-gesture-handler",
       "react-native-safe-area-context",
@@ -98,6 +111,14 @@ describe("package boundary", () => {
         ])
       );
     }
+  });
+
+  it("ships generic native-stack coordination helpers", () => {
+    const entry = readFileSync("src/native-stack/index.ts", "utf8");
+    expect(entry).toContain("useSharedTransitionRemoval");
+    expect(entry).toContain("useSharedTransitionPublicationGate");
+    expect(entry).toContain("sharedTransitionNativeStackOptions");
+    expect(entry).toContain("coordinatedSharedTransitionNativeStackOptions");
   });
 
   it("builds a clean consumer-only package deterministically", () => {
