@@ -32,7 +32,7 @@ internally (`focusedRoute` / `prevFocusedRoute`); consumers don't need to do any
 | Version                    | React Navigation                 | Stack                              | Comments                                                                                                                                                          |
 | -------------------------- | -------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **`./native-stack`**       | App-owned React Navigation 7 / 8 | Native stack                       | Fabric lifecycle coordinator; one Reanimated 4 clock; coordinated destinations use `transparentModal` with navigator animation disabled.                          |
-| **this fork (4.0.0-rc.1)** | **7 & 8**                        | JS `@react-navigation/stack` v7/v8 | New Architecture (Fabric). Requires the transform-free Android interpolator — see [GOTCHA #1](#gotcha-1-android-must-use-a-transform-free-cardstyleinterpolator). |
+| **this fork (4.0.0-rc.2)** | **7 & 8**                        | JS `@react-navigation/stack` v7/v8 | New Architecture (Fabric). Requires the transform-free Android interpolator — see [GOTCHA #1](#gotcha-1-android-must-use-a-transform-free-cardstyleinterpolator). |
 | 3.x (upstream)             | 4, 5 & 6                         | JS stack                           | Historical upstream line; React Navigation 4 is intentionally outside this RN 0.86 Fabric fork.                                                                   |
 
 ## Requirements

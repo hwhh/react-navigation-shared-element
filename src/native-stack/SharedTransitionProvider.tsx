@@ -66,15 +66,16 @@ type SessionCallbacks = {
 
 function TransitionOverlay({ children }: React.PropsWithChildren) {
   const content = (
-    <View pointerEvents="none" style={styles.overlay}>
+    <View collapsable={false} pointerEvents="auto" style={styles.overlay}>
       {children}
     </View>
   );
 
   // Native-stack modal screens live above the React root on iOS. Render the
   // transition surface directly under the UIWindow so it cannot be occluded
-  // by the destination view controller. Android fragments remain in the
-  // provider's native hierarchy, where an absolute sibling is the top layer.
+  // by the destination view controller. The explicit native view also absorbs
+  // input for the complete session, including controls outside the provider's
+  // React subtree. Android uses the same shield as its top absolute sibling.
   return Platform.OS === "ios" ? (
     <FullWindowOverlay>{content}</FullWindowOverlay>
   ) : (

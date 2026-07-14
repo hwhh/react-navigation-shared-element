@@ -319,8 +319,10 @@ policy to `withTiming`. `reducedMotion="always"` and `reducedMotion="never"` are
 and tests.
 
 While a session owns the provider, its navigation subtree is non-interactive and hidden from accessibility traversal.
-This prevents the native overlay's hidden endpoints—and a transparent screen underneath it—from receiving accidental
-touches. Input is restored only after every native endpoint reports `restored` (or the bounded restoration deadline).
+The full-window transition surface is a native hit-test target for the same lifetime, so it also absorbs input aimed at
+native-stack controls outside that React subtree. This prevents hidden endpoints and transparent screens underneath the
+overlay from receiving accidental touches. Input is restored only after every native endpoint reports `restored` (or
+the bounded restoration deadline).
 
 `phaseTimeoutMs` defaults to 2000 ms for source capture and destination readiness. `closeDestinationGraceMs` defaults to
 180 ms; it is the pre-pop window in which a detached close target can remount before only that missing element

@@ -5,6 +5,15 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 `4.0.0-rc.1` section are inherited from upstream
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element).
 
+## [4.0.0-rc.2] - 2026-07-13
+
+### Changed
+
+- The full-window transition surface now absorbs input for the complete session
+  on iOS and Android, including native-stack controls outside the provider's
+  React subtree. Navigation input is restored after endpoint restoration as
+  before; the public API and accessibility contract are unchanged.
+
 ## [4.0.0-rc.1] - 2026-07-11
 
 ### Added
