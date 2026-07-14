@@ -32,7 +32,7 @@ internally (`focusedRoute` / `prevFocusedRoute`); consumers don't need to do any
 | Version                    | React Navigation                 | Stack                              | Comments                                                                                                                                                          |
 | -------------------------- | -------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **`./native-stack`**       | App-owned React Navigation 7 / 8 | Native stack                       | Fabric lifecycle coordinator; one Reanimated 4 clock; coordinated destinations use `transparentModal` with navigator animation disabled.                          |
-| **this fork (4.0.0-rc.4)** | **7 & 8**                        | JS `@react-navigation/stack` v7/v8 | New Architecture (Fabric). Requires the transform-free Android interpolator — see [GOTCHA #1](#gotcha-1-android-must-use-a-transform-free-cardstyleinterpolator). |
+| **this fork (4.0.0-rc.5)** | **7 & 8**                        | JS `@react-navigation/stack` v7/v8 | New Architecture (Fabric). Requires the transform-free Android interpolator — see [GOTCHA #1](#gotcha-1-android-must-use-a-transform-free-cardstyleinterpolator). |
 | 3.x (upstream)             | 4, 5 & 6                         | JS stack                           | Historical upstream line; React Navigation 4 is intentionally outside this RN 0.86 Fabric fork.                                                                   |
 
 ## Requirements
@@ -98,6 +98,10 @@ dispatching an open, waits for every generation-matched destination, and drives 
 value. `Scene` drives the route cross-fade from that same clock, and a retained close route is popped only after the
 shared elements land. Navigation remains app-owned; the package never creates a navigator or dispatches an action twice.
 
+Set `motion="spring"` once on `Provider` for a bounded, duration-based spring across the entire session. The default
+`motion="timing"` preserves the compatibility curve; motion is snapshotted when a session begins, so changing provider
+props cannot mix policies mid-transition.
+
 ```tsx
 import {
   Provider,
@@ -105,6 +109,8 @@ import {
   SharedElement,
   useSharedTransition,
 } from "@hwhh/react-navigation-shared-element/native-stack";
+
+<Provider motion="spring">{/* navigation */}</Provider>;
 ```
 
 Use `sharedTransitionNativeStackOptions(active, regularOptions)` to keep ordinary routes fully native while applying

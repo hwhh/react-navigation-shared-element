@@ -354,6 +354,34 @@ describe("useSharedTransitionRemoval", () => {
     expect(mockBegin).toHaveBeenCalledTimes(1);
   });
 
+  it("treats optional-source policy as descriptor identity", () => {
+    mockBegin.mockReturnValue(false);
+    act(() =>
+      tree.update(
+        <Probe
+          transition={{
+            ...descriptor,
+            elements: [{ id: "expense:1:surface" }],
+          }}
+        />
+      )
+    );
+    remove({ type: "GO_BACK" } as NavigationAction);
+
+    act(() =>
+      tree.update(
+        <Probe
+          transition={{
+            ...descriptor,
+            elements: [{ id: "expense:1:surface", optionalSource: true }],
+          }}
+        />
+      )
+    );
+
+    expect(mockCancelDeferred).toHaveBeenCalledTimes(1);
+  });
+
   it("cancels pending ownership on unmount", () => {
     mockBegin.mockReturnValue(false);
     remove({ type: "GO_BACK" } as NavigationAction);

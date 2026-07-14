@@ -7,6 +7,7 @@ import type {
   SharedTransitionElement,
   SharedTransitionFailure,
   SharedTransitionFailureCode,
+  SharedTransitionMotion,
   SharedTransitionPhase,
 } from "./types";
 
@@ -44,6 +45,7 @@ export type SharedTransitionSession = Readonly<{
   fromRoute: string;
   toRoute: string;
   duration: number;
+  motion: SharedTransitionMotion;
   phase: Exclude<SharedTransitionPhase, "idle">;
   navigation: NavigationDispatch;
   active: boolean;
@@ -256,6 +258,7 @@ export function createSharedTransitionSession(input: {
   fromRoute: string;
   toRoute: string;
   duration: number;
+  motion: SharedTransitionMotion;
   elements: readonly ResolvedSharedTransitionElement[];
   sources: ReadonlyMap<string, SharedElementEndpoint>;
   destinations: ReadonlyMap<string, SharedElementEndpoint | null>;
@@ -266,6 +269,7 @@ export function createSharedTransitionSession(input: {
     fromRoute: input.fromRoute,
     toRoute: input.toRoute,
     duration: input.duration,
+    motion: input.motion,
     phase: "capturing-source",
     // A transparent-modal close keeps its source route mounted through the
     // flight and pops only at p=1. Missing virtualized targets resolve behind

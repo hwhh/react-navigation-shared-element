@@ -4,17 +4,16 @@ import * as React from "react";
 import { AccessibilityInfo, Platform, StyleSheet, View } from "react-native";
 import {
   cancelAnimation,
-  Easing,
   ReduceMotion,
   runOnJS,
   useReducedMotion,
   useSharedValue,
-  withTiming,
 } from "react-native-reanimated";
 import { FullWindowOverlay } from "react-native-screens";
 
 import { CoordinatorContext, type CoordinatorContextValue } from "./context";
 import { IdleCallbackQueue } from "./idleQueue";
+import { createProgressAnimation, motionDurationUpperBound } from "./motion";
 import { immediateNavigationCallback, NavigationGate } from "./navigationGate";
 import {
   SharedElementRegistry,
@@ -35,6 +34,7 @@ import type {
   ResolvedSharedTransitionElement,
   SharedElementEndpoint,
   SharedTransitionFailure,
+  SharedTransitionMotion,
   SharedTransitionRequest,
 } from "./types";
 
@@ -54,6 +54,8 @@ export type SharedTransitionProviderProps = React.PropsWithChildren<{
    */
   closeDestinationGraceMs?: number;
   restorationTimeoutMs?: number;
+  /** One clock policy for every route and element. Defaults to `timing`. */
+  motion?: SharedTransitionMotion;
   reducedMotion?: ReducedMotionMode;
   onFailure?: (failure: SharedTransitionFailure) => void;
 }>;
@@ -176,6 +178,7 @@ export function SharedTransitionProvider({
   phaseTimeoutMs,
   closeDestinationGraceMs,
   restorationTimeoutMs,
+  motion = "timing",
   reducedMotion = "system",
   onFailure,
 }: SharedTransitionProviderProps) {
@@ -284,7 +287,7 @@ export function SharedTransitionProvider({
       const source = registry.current?.snapshot(request.fromRoute) ?? null;
       const sources = endpointsFor(elements, source, "source");
       const missingSource = elements.find(
-        (element) => !sources.get(element.id)
+        (element) => !element.optionalSource && !sources.get(element.id)
       );
       if (!source || missingSource) {
         invokeImmediate(request, {
@@ -297,14 +300,31 @@ export function SharedTransitionProvider({
         return true;
       }
 
-      if (nextTransitionId.current + elements.length > MAX_NATIVE_ID) {
+      // Virtualized semantic parts can be best-effort without weakening the
+      // exact lifecycle of every endpoint that is actually captured.
+      const activeElements = elements.filter((element) =>
+        sources.get(element.id)
+      );
+      if (activeElements.length === 0) {
+        invokeImmediate(request, null, true);
+        return true;
+      }
+      const activeSources = new Map(
+        activeElements.map((element) => [element.id, sources.get(element.id)!])
+      );
+
+      if (nextTransitionId.current + activeElements.length > MAX_NATIVE_ID) {
         nextTransitionId.current = 1;
       }
       const id = nextSessionId.current++;
       const firstTransitionId = nextTransitionId.current;
-      nextTransitionId.current += elements.length;
+      nextTransitionId.current += activeElements.length;
       const destination = registry.current?.snapshot(request.toRoute) ?? null;
-      const destinations = endpointsFor(elements, destination, "destination");
+      const destinations = endpointsFor(
+        activeElements,
+        destination,
+        "destination"
+      );
       const session = createSharedTransitionSession({
         id,
         firstTransitionId,
@@ -312,8 +332,9 @@ export function SharedTransitionProvider({
         fromRoute: request.fromRoute,
         toRoute: request.toRoute,
         duration,
-        elements,
-        sources: sources as ReadonlyMap<string, SharedElementEndpoint>,
+        motion,
+        elements: activeElements,
+        sources: activeSources,
         destinations,
       });
 
@@ -331,7 +352,7 @@ export function SharedTransitionProvider({
       dispatch({ type: "begin", session });
       return true;
     },
-    [invokeImmediate, progress, shouldReduceMotion]
+    [invokeImmediate, motion, progress, shouldReduceMotion]
   );
 
   const registerScene = React.useCallback(
@@ -430,26 +451,23 @@ export function SharedTransitionProvider({
     // A worklet closure may only contain shareable values. The session also
     // owns Fabric host elements, so capture the scalar fields before creating
     // the completion worklet instead of closing over the session object.
-    const { id: sessionId, duration } = session;
+    const { id: sessionId, duration, motion: sessionMotion } = session;
     motionStarted.current = sessionId;
     dispatch({ type: "start-motion", sessionId });
-    progress.value = withTiming(
-      1,
-      {
-        duration,
-        easing: Easing.bezier(0.22, 1, 0.36, 1),
-        reduceMotion:
-          reducedMotion === "always"
-            ? ReduceMotion.Always
-            : reducedMotion === "never"
-            ? ReduceMotion.Never
-            : ReduceMotion.System,
-      },
-      (finished) => {
+    progress.value = createProgressAnimation({
+      motion: sessionMotion,
+      duration,
+      reduceMotion:
+        reducedMotion === "always"
+          ? ReduceMotion.Always
+          : reducedMotion === "never"
+          ? ReduceMotion.Never
+          : ReduceMotion.System,
+      onComplete: (finished) => {
         "worklet";
         if (finished) runOnJS(finishMotion)(sessionId);
-      }
-    );
+      },
+    });
   }, [finishMotion, invokeNavigation, progress, reducedMotion, session]);
 
   const hasMissingCloseDestination =
@@ -484,7 +502,7 @@ export function SharedTransitionProvider({
 
   React.useEffect(() => {
     if (!session || session.phase === "complete") return;
-    const { id: sessionId, phase, duration } = session;
+    const { id: sessionId, phase, duration, motion: sessionMotion } = session;
     if (phase === "restoring") {
       const timeout = setTimeout(() => {
         dispatch({
@@ -502,7 +520,8 @@ export function SharedTransitionProvider({
     }
     const delay =
       phase === "animating"
-        ? duration + ANIMATION_DEADLINE_SLACK
+        ? motionDurationUpperBound(sessionMotion, duration) +
+          ANIMATION_DEADLINE_SLACK
         : positiveDeadline(phaseTimeoutMs, DEFAULT_PHASE_TIMEOUT);
     const timeout = setTimeout(() => {
       dispatch({
@@ -518,6 +537,7 @@ export function SharedTransitionProvider({
     restorationTimeoutMs,
     session?.duration,
     session?.id,
+    session?.motion,
     session?.phase,
   ]);
 

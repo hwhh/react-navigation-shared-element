@@ -71,7 +71,7 @@ const Stack = createNativeStackNavigator();
 
 export function App() {
   return (
-    <Provider>
+    <Provider motion="spring">
       <NavigationContainer>
         <Stack.Navigator
           screenOptions={{
@@ -268,11 +268,18 @@ type SharedTransitionElementConfig = {
   fromId?: string; // defaults to id
   toId?: string; // defaults to id
   animation?: "move" | "fade" | "fade-in" | "fade-out";
+  optionalSource?: boolean; // skip when its source is unmounted at begin
   resize?: "auto" | "stretch" | "clip" | "none";
   align?: SharedElementAlign;
   debug?: boolean;
 };
 ```
+
+`optionalSource` applies only at `begin`: an absent source entry is omitted from
+that session. If its source is mounted, the entry joins the exact lifecycle and
+its destination remains subject to the normal readiness or close-degradation
+rules. If every requested entry is skipped, the coordinator takes the ordinary
+navigation fallback without reporting a transition failure.
 
 `fromId` and `toId` support endpoints with different scene-local ids. Transition ids, resolved source ids, and resolved
 destination ids must each be unique in one request. Any number of elements can participate; all of them share one clock
@@ -319,9 +326,13 @@ ownership tokens make late ref cleanup idempotent and prevent an old component f
 
 ## Reduced motion, deadlines, and failures
 
-System Reduce Motion is the default. The provider listens for accessibility changes and also passes Reanimated's system
-policy to `withTiming`. `reducedMotion="always"` and `reducedMotion="never"` are available for deterministic app policy
+System Reduce Motion is the default. The provider listens for accessibility changes and passes the selected policy to
+its Reanimated clock. `reducedMotion="always"` and `reducedMotion="never"` are available for deterministic app policy
 and tests.
+
+`motion="timing"` is the compatibility default. `motion="spring"` selects a duration-based, overshoot-clamped spring
+for the whole session: route composition and every shared element still consume the same scalar clock. The provider
+snapshots this policy at `begin`, so a prop update cannot mix timing and spring motion during one transition.
 
 While a session owns the provider, its navigation subtree is non-interactive and hidden from accessibility traversal.
 The full-window transition surface is a native hit-test target for the same lifetime, so it also absorbs input aimed at
@@ -331,7 +342,8 @@ the bounded restoration deadline).
 
 `phaseTimeoutMs` defaults to 2000 ms for source capture and destination readiness. `closeDestinationGraceMs` defaults to
 180 ms; it is the pre-pop window in which a detached close target can remount before only that missing element
-degrades to an in-place fade-out. Motion has a bounded deadline of `duration + 500 ms`. `restorationTimeoutMs` defaults
+degrades to an in-place fade-out. Timing has a bounded deadline of `duration + 500 ms`; spring allows Reanimated's
+documented 1.5x settling window before the same 500 ms slack. `restorationTimeoutMs` defaults
 to 750 ms. A timeout marks all transitions inactive together, uses the fallback only if navigation has not already
 occurred, and eventually clears the session even if native restoration events never arrive.
 

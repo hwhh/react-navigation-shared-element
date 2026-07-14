@@ -56,6 +56,7 @@ function removalDescriptorKey(
             element.animation ?? null,
             element.resize ?? null,
             element.align ?? null,
+            element.optionalSource ?? null,
             element.debug ?? null,
           ]
     ),

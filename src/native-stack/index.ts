@@ -17,6 +17,7 @@ export type {
   SharedTransitionElementConfig,
   SharedTransitionFailure,
   SharedTransitionFailureCode,
+  SharedTransitionMotion,
   SharedTransitionPhase,
   SharedTransitionRequest,
 } from "./types";

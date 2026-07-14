@@ -53,6 +53,7 @@ function session(
     fromRoute: "list",
     toRoute: "detail",
     duration: 600,
+    motion: "timing",
     elements,
     sources: new Map([
       ["photo", endpoint(1)],
@@ -135,6 +136,7 @@ describe("native-stack shared transition state machine", () => {
 
     state = event(state, 0, "start-ready");
     expect(state.session?.phase).toBe("capturing-source");
+    expect(state.session?.motion).toBe("timing");
     expect(event(state, 0, "start-ready")).toBe(state);
     state = event(state, 1, "start-ready");
     expect(state.session?.phase).toBe("source-ready");

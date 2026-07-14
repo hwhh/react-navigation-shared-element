@@ -7,6 +7,9 @@ import type {
 
 export type SharedTransitionDirection = "open" | "close";
 
+/** UI-thread clock policy shared by every element and route in a session. */
+export type SharedTransitionMotion = "timing" | "spring";
+
 export type SharedTransitionPhase =
   | "idle"
   | "capturing-source"
@@ -27,6 +30,8 @@ export type SharedTransitionElementConfig = Readonly<{
   animation?: SharedElementAnimation;
   resize?: SharedElementResize;
   align?: SharedElementAlign;
+  /** Skip this entry when its source is not mounted at session start. */
+  optionalSource?: boolean;
   debug?: boolean;
 }>;
 
@@ -88,5 +93,6 @@ export type ResolvedSharedTransitionElement = Readonly<{
   animation?: SharedElementAnimation;
   resize?: SharedElementResize;
   align?: SharedElementAlign;
+  optionalSource?: boolean;
   debug?: boolean;
 }>;

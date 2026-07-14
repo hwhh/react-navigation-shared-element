@@ -5,6 +5,24 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 `4.0.0-rc.1` section are inherited from upstream
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element).
 
+## [4.0.0-rc.5] - 2026-07-14
+
+### Added
+
+- Native-stack `Provider` accepts one session-wide `motion` policy. `timing`
+  remains the compatibility default; `spring` uses a bounded duration-based
+  Reanimated spring for every shared element and the route composition clock.
+- Element configs accept `optionalSource: true` for virtualized semantic parts.
+  An absent optional source is skipped before capture while every mounted
+  sibling retains the exact lifecycle protocol; an all-optional miss uses the
+  ordinary navigation fallback without reporting a transition failure.
+
+### Fixed
+
+- Route opacity now treats non-finite progress as zero and clamps the shared
+  clock to unit progress, preventing invalid animation samples from blanking a
+  scene.
+
 ## [4.0.0-rc.4] - 2026-07-14
 
 ### Fixed
