@@ -305,12 +305,12 @@ export function sharedTransitionReducer(
   if (!session || action.sessionId !== session.id) return state;
 
   if (action.type === "sync-destination") {
+    if (session.phase === "restoring" || session.phase === "complete") {
+      return state;
+    }
     let changed = false;
     const destinationCaptureSettled =
-      session.phase === "ready" ||
-      session.phase === "animating" ||
-      session.phase === "restoring" ||
-      session.phase === "complete";
+      session.phase === "ready" || session.phase === "animating";
     const elements = session.elements.map((element) => {
       const end = action.endpoints.get(element.config.id) ?? null;
       // A source-only close target is frozen once its remount grace expires,
@@ -339,7 +339,12 @@ export function sharedTransitionReducer(
     if (destinationCaptureSettled) {
       return {
         session: failure(
-          { ...session, elements },
+          // Native owns visibility leases for the endpoints it captured, not
+          // for a replacement that appeared later. Keep those exact captured
+          // identities until native acknowledges their restoration; otherwise
+          // a valid `restored` event from the old generation is rejected and
+          // the coordinator can only escape through its restoration timeout.
+          session,
           "invalidated",
           "A destination node changed after the transition became ready"
         ),

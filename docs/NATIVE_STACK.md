@@ -17,7 +17,7 @@ The division of responsibility is deliberate:
 ## Requirements
 
 - React Native 0.86 with Fabric enabled.
-- `@hwhh/react-native-shared-element 0.9.0-rc0-fabric.4` with the exact endpoint lifecycle protocol and `./reanimated` entry point.
+- `@hwhh/react-native-shared-element 0.9.0-rc0-fabric.5` with the exact endpoint lifecycle protocol and `./reanimated` entry point.
 - `react-native-reanimated >=4.5 <5` and `react-native-worklets >=0.10 <1`.
 - `react-native-screens >=4.25 <5` for the iOS `FullWindowOverlay` presentation plane.
 - A native-stack route whose competing navigator animation and interactive gesture are disabled while this coordinator
@@ -308,6 +308,11 @@ The protocol is intentionally strict:
 Native lifecycle callbacks include `nodeHandle`, `surfaceId`, and `mountGeneration`. A callback from a recycled tag or a
 superseded session is ignored. A destination generation change after readiness fails the session instead of jumping to a
 new view.
+
+React Activity may temporarily disconnect a paused tab's effects and native refs without replacing its Fabric hosts.
+`Scene` and `SharedElement` republish their retained exact identities when those lifecycles reconnect. Once a transition
+starts restoring, registry updates cannot replace its captured endpoints; only lifecycle events from those captured
+identities can complete restoration.
 
 Duplicate `Scene` route ids or duplicate `SharedElement` ids within one mounted scene throw immediately. Registration
 ownership tokens make late ref cleanup idempotent and prevent an old component from unregistering a newer mount.

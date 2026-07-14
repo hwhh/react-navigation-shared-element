@@ -5,6 +5,25 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 `4.0.0-rc.1` section are inherited from upstream
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element).
 
+## [4.0.0-rc.4] - 2026-07-14
+
+### Fixed
+
+- `Scene` and `SharedElement` now republish their retained exact nodes when
+  React Activity reconnects a paused tab's effects. The paired core
+  `0.9.0-rc0-fabric.5` release preserves a registration only when the identical
+  Fabric host ref reconnects, so resumed first-card presses animate without
+  weakening replacement-generation protection.
+- Native-stack restoration remains bound to the endpoint identities captured by
+  the active session. Replacement registry publications are ignored after
+  restoration begins, allowing the original native acknowledgements to finish
+  a deferred close without waiting for the timeout.
+
+### Changed
+
+- The coordinator now requires the exact core `0.9.0-rc0-fabric.5` lifecycle
+  protocol.
+
 ## [4.0.0-rc.3] - 2026-07-13
 
 ### Fixed

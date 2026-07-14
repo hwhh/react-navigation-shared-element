@@ -1,0 +1,186 @@
+import * as React from "react";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
+
+import { Scene, SharedElement } from "../native-stack/components";
+import {
+  CoordinatorContext,
+  type CoordinatorContextValue,
+} from "../native-stack/context";
+import { SharedElementRegistry } from "../native-stack/registry";
+import type { ExactSharedElementNode } from "../native-stack/types";
+
+(
+  globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+jest.mock("react-native", () => ({
+  StyleSheet: { create: (styles: unknown) => styles },
+}));
+
+jest.mock("react-native-reanimated", () => ({
+  __esModule: true,
+  default: { View: "AnimatedView" },
+  useAnimatedStyle: (factory: () => unknown) => factory(),
+}));
+
+jest.mock("@hwhh/react-native-shared-element", () => ({
+  SharedElement: "PrimitiveSharedElement",
+}));
+
+const sceneNode = {
+  nodeHandle: 101,
+  surfaceId: 1,
+  mountGeneration: 1,
+} as ExactSharedElementNode;
+const elementNode = {
+  nodeHandle: 102,
+  surfaceId: 1,
+  mountGeneration: 2,
+} as ExactSharedElementNode;
+
+function Fixture({
+  mode,
+  enabled = true,
+}: {
+  mode: "visible" | "hidden";
+  enabled?: boolean;
+}) {
+  const registry = React.useContext(RegistryContext);
+  const coordinator = React.useMemo<CoordinatorContextValue>(
+    () => ({
+      begin: () => false,
+      deferUntilIdle: () => () => undefined,
+      registerScene: (...args) => registry.registerScene(...args),
+      registerElement: (...args) => registry.registerElement(...args),
+      progress: { value: 0 } as CoordinatorContextValue["progress"],
+      sceneRole: () => null,
+      phase: "idle",
+      direction: null,
+      failure: null,
+    }),
+    [registry]
+  );
+
+  return (
+    <CoordinatorContext.Provider value={coordinator}>
+      <React.Activity mode={mode}>
+        <Scene routeKey="expenses">
+          <SharedElement id="expense:1" enabled={enabled}>
+            <></>
+          </SharedElement>
+        </Scene>
+      </React.Activity>
+    </CoordinatorContext.Provider>
+  );
+}
+
+const RegistryContext = React.createContext<SharedElementRegistry>(
+  null as never
+);
+
+describe("native-stack Activity registration", () => {
+  let registry: SharedElementRegistry;
+  let tree: ReactTestRenderer;
+
+  beforeEach(() => {
+    registry = new SharedElementRegistry();
+    act(() => {
+      tree = create(
+        <RegistryContext.Provider value={registry}>
+          <Fixture mode="visible" />
+        </RegistryContext.Provider>
+      );
+    });
+  });
+
+  afterEach(() => {
+    act(() => tree.unmount());
+  });
+
+  it("republishes preserved exact nodes when React Activity reconnects effects", () => {
+    const [sceneHost, elementHost] = tree.root.findAllByType(
+      "PrimitiveSharedElement" as never
+    );
+    act(() => {
+      sceneHost.props.onNode(sceneNode);
+      elementHost.props.onNode(elementNode);
+    });
+    expect(registry.snapshot("expenses")).toMatchObject({
+      ancestor: sceneNode,
+      elements: new Map([["expense:1", elementNode]]),
+    });
+
+    act(() => {
+      tree.update(
+        <RegistryContext.Provider value={registry}>
+          <Fixture mode="hidden" />
+        </RegistryContext.Provider>
+      );
+    });
+    expect(registry.snapshot("expenses")).toBeNull();
+
+    act(() => {
+      tree.update(
+        <RegistryContext.Provider value={registry}>
+          <Fixture mode="visible" />
+        </RegistryContext.Provider>
+      );
+    });
+    expect(registry.snapshot("expenses")).toMatchObject({
+      ancestor: sceneNode,
+      elements: new Map([["expense:1", elementNode]]),
+    });
+  });
+
+  it("keeps a disabled cached node private until it is explicitly enabled", () => {
+    act(() => {
+      tree.update(
+        <RegistryContext.Provider value={registry}>
+          <Fixture mode="visible" enabled={false} />
+        </RegistryContext.Provider>
+      );
+    });
+    const [sceneHost, elementHost] = tree.root.findAllByType(
+      "PrimitiveSharedElement" as never
+    );
+    act(() => {
+      sceneHost.props.onNode(sceneNode);
+      elementHost.props.onNode(elementNode);
+    });
+    expect(registry.snapshot("expenses")).toMatchObject({
+      ancestor: sceneNode,
+      elements: new Map(),
+    });
+
+    act(() => {
+      tree.update(
+        <RegistryContext.Provider value={registry}>
+          <Fixture mode="hidden" enabled={false} />
+        </RegistryContext.Provider>
+      );
+    });
+    act(() => {
+      tree.update(
+        <RegistryContext.Provider value={registry}>
+          <Fixture mode="visible" enabled={false} />
+        </RegistryContext.Provider>
+      );
+    });
+    expect(registry.snapshot("expenses")).toMatchObject({
+      ancestor: sceneNode,
+      elements: new Map(),
+    });
+
+    act(() => {
+      tree.update(
+        <RegistryContext.Provider value={registry}>
+          <Fixture mode="visible" enabled />
+        </RegistryContext.Provider>
+      );
+    });
+    expect(registry.snapshot("expenses")).toMatchObject({
+      ancestor: sceneNode,
+      elements: new Map([["expense:1", elementNode]]),
+    });
+  });
+});

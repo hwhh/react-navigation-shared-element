@@ -34,15 +34,22 @@ export function SharedTransitionScene({
     return { opacity: 1 };
   }, [role]);
   const owner = React.useRef<RegistrationOwner>({});
+  const latestNode = React.useRef<SharedElementNode | null>(null);
   const onNode = React.useCallback(
-    (node: SharedElementNode | null) =>
-      registerScene(routeKey, owner.current, node),
+    (node: SharedElementNode | null) => {
+      latestNode.current = node;
+      registerScene(routeKey, owner.current, node);
+    },
     [registerScene, routeKey]
   );
-  React.useEffect(
-    () => () => registerScene(routeKey, owner.current, null),
-    [registerScene, routeKey]
-  );
+  React.useEffect(() => {
+    // React Activity disconnects effects while preserving the component and
+    // its native ref. Republish that exact retained identity when the scene is
+    // activated again; relying only on a future ref callback leaves resumed
+    // tab scenes absent from the registry.
+    registerScene(routeKey, owner.current, latestNode.current);
+    return () => registerScene(routeKey, owner.current, null);
+  }, [registerScene, routeKey]);
 
   return (
     <SceneContext.Provider value={routeKey}>
@@ -80,15 +87,23 @@ export function SharedElement({
     );
   }
   const owner = React.useRef<RegistrationOwner>({});
+  const latestNode = React.useRef<SharedElementNode | null>(null);
   const onNode = React.useCallback(
-    (node: SharedElementNode | null) =>
-      registerElement(routeId, id, owner.current, enabled ? node : null),
+    (node: SharedElementNode | null) => {
+      latestNode.current = node;
+      registerElement(routeId, id, owner.current, enabled ? node : null);
+    },
     [enabled, id, registerElement, routeId]
   );
-  React.useEffect(
-    () => () => registerElement(routeId, id, owner.current, null),
-    [id, registerElement, routeId]
-  );
+  React.useEffect(() => {
+    registerElement(
+      routeId,
+      id,
+      owner.current,
+      enabled ? latestNode.current : null
+    );
+    return () => registerElement(routeId, id, owner.current, null);
+  }, [enabled, id, registerElement, routeId]);
 
   return (
     <PrimitiveSharedElement {...props} onNode={onNode} style={style}>

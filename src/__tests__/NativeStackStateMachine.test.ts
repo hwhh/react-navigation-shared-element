@@ -102,6 +102,30 @@ function event(
   });
 }
 
+function degradedRestoringState() {
+  let state = reduce(initialSharedTransitionState, {
+    type: "begin",
+    session: session("close"),
+  });
+  state = event(state, 0, "start-ready");
+  state = event(state, 1, "start-ready");
+  state = reduce(state, {
+    type: "sync-destination",
+    sessionId: 11,
+    endpoints: new Map([
+      ["photo", endpoint(11)],
+      ["title", null],
+    ]),
+  });
+  state = event(state, 0, "ready");
+  state = reduce(state, {
+    type: "degrade-missing-destination",
+    sessionId: 11,
+  });
+  state = reduce(state, { type: "start-motion", sessionId: 11 });
+  return reduce(state, { type: "finish-motion", sessionId: 11 });
+}
+
 describe("native-stack shared transition state machine", () => {
   it("captures every source before opening, then starts and restores as a group", () => {
     let state = reduce(initialSharedTransitionState, {
@@ -332,6 +356,112 @@ describe("native-stack shared transition state machine", () => {
     expect(state.session?.phase).toBe("restoring");
     expect(state.session?.active).toBe(false);
     expect(state.session?.failure?.code).toBe("invalidated");
+  });
+
+  it("restores captured endpoint identities after a replacement invalidates the session", () => {
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: session("close", true),
+    });
+    state = event(state, 0, "ready");
+    state = event(state, 1, "ready");
+
+    const capturedPhoto = state.session!.elements[0].end;
+    const capturedTitle = state.session!.elements[1].end;
+    const replacementPhoto = endpoint(11, 2);
+    const photoRestored = lifecycle(state.session!, 0, "restored");
+    const titleRestored = lifecycle(state.session!, 1, "restored");
+
+    state = reduce(state, {
+      type: "sync-destination",
+      sessionId: 11,
+      endpoints: new Map([
+        ["photo", replacementPhoto],
+        ["title", endpoint(12)],
+      ]),
+    });
+
+    expect(state.session).toMatchObject({
+      phase: "restoring",
+      active: false,
+      navigation: "deferred",
+      failure: { code: "invalidated" },
+    });
+    expect(shouldDispatchNavigation(state.session!)).toBe(false);
+    expect(state.session?.elements[0].end).toBe(capturedPhoto);
+    expect(state.session?.elements[1].end).toBe(capturedTitle);
+
+    const replacementRestored = reduce(state, {
+      type: "lifecycle",
+      sessionId: 11,
+      event: {
+        ...photoRestored,
+        endNode: nodeIdentity(replacementPhoto.node),
+      },
+    });
+    expect(replacementRestored).toBe(state);
+    expect(shouldDispatchNavigation(state.session!)).toBe(false);
+
+    state = reduce(state, {
+      type: "lifecycle",
+      sessionId: 11,
+      event: photoRestored,
+    });
+    expect(state.session?.phase).toBe("restoring");
+    expect(shouldDispatchNavigation(state.session!)).toBe(false);
+    state = reduce(state, {
+      type: "lifecycle",
+      sessionId: 11,
+      event: titleRestored,
+    });
+    expect(state.session?.phase).toBe("complete");
+    expect(shouldDispatchNavigation(state.session!)).toBe(true);
+  });
+
+  it("keeps partial restoration immutable when destination generations republish", () => {
+    let state = degradedRestoringState();
+    state = event(state, 0, "restored");
+    const partiallyRestored = state;
+    const capturedPhoto = state.session!.elements[0].end;
+
+    state = reduce(state, {
+      type: "sync-destination",
+      sessionId: 11,
+      endpoints: new Map([
+        ["photo", endpoint(11, 2)],
+        ["title", endpoint(12)],
+      ]),
+    });
+
+    expect(state).toBe(partiallyRestored);
+    expect(state.session?.elements[0]).toMatchObject({
+      end: capturedPhoto,
+      restored: true,
+    });
+    expect(state.session?.elements[1]).toMatchObject({
+      end: null,
+      restored: false,
+    });
+  });
+
+  it("keeps completed restoration terminal when destination generations republish", () => {
+    let state = degradedRestoringState();
+    state = event(state, 0, "restored");
+    state = event(state, 1, "restored");
+    expect(state.session?.phase).toBe("complete");
+    const completed = state;
+
+    state = reduce(state, {
+      type: "sync-destination",
+      sessionId: 11,
+      endpoints: new Map([
+        ["photo", endpoint(11, 2)],
+        ["title", endpoint(12)],
+      ]),
+    });
+
+    expect(state).toBe(completed);
+    expect(state.session?.phase).toBe("complete");
   });
 
   it("retains a captured destination through a transient detach", () => {
