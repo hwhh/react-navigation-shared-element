@@ -1,12 +1,16 @@
 import {
+  CommonActions,
   type NavigationAction,
   useIsFocused,
   useNavigation,
   usePreventRemove,
 } from "@react-navigation/native";
 import * as React from "react";
+import { useWindowDimensions } from "react-native";
+import type { SharedValue } from "react-native-reanimated";
 
 import { useSharedTransition } from "./components";
+import { useCoordinator } from "./context";
 import type { SharedTransitionElement } from "./types";
 
 export type SharedTransitionRemovalDescriptor = Readonly<{
@@ -28,8 +32,20 @@ export type SharedTransitionRemovalPolicy = (
 ) => "continue" | "handled";
 
 export type SharedTransitionRemovalHandle = Readonly<{
-  /** Bypass coordination for one removal whose destination is no longer valid. */
+  /**
+   * Invalidate this descriptor's retained return state, then bypass one
+   * removal whose destination is no longer valid.
+   */
   skipNextRemoval: () => void;
+}>;
+
+export type SharedTransitionDismissOptions = Readonly<{
+  /** Defaults to true while the route is focused. */
+  enabled?: boolean;
+  /** Full drag distance. Defaults to 72% of the current window height. */
+  distance?: number;
+  /** The gesture activates only while this UI-thread scroll offset is at the top. */
+  scrollOffset?: SharedValue<number>;
 }>;
 
 type PendingRemoval = {
@@ -56,6 +72,7 @@ function removalDescriptorKey(
             element.animation ?? null,
             element.resize ?? null,
             element.align ?? null,
+            element.layer ?? null,
             element.optionalSource ?? null,
             element.debug ?? null,
           ]
@@ -68,14 +85,18 @@ function removalDescriptorKey(
  * The original action object is replayed unchanged and at most once, retaining
  * React Navigation's private visited-route metadata across guarded multi-pops.
  */
-export function useSharedTransitionRemoval(
+function useSharedTransitionRemovalInternal(
   descriptor?: SharedTransitionRemovalDescriptor,
-  removalPolicy?: SharedTransitionRemovalPolicy
+  removalPolicy?: SharedTransitionRemovalPolicy,
+  dismissOptions?: SharedTransitionDismissOptions
 ): SharedTransitionRemovalHandle {
   const navigation = useNavigation();
   const isFocused = useIsFocused();
   const { begin, deferUntilIdle } = useSharedTransition();
+  const { invalidateReturnCapsule, registerDismissGesture } = useCoordinator();
+  const { height: windowHeight } = useWindowDimensions();
   const skipNextRemoval = React.useRef(false);
+  const dismissOwner = React.useRef({});
   const cancelPolicyOwnership = React.useRef<(() => void) | undefined>(
     undefined
   );
@@ -205,8 +226,71 @@ export function useSharedTransitionRemoval(
   });
 
   const skip = React.useCallback(() => {
+    if (descriptor) invalidateReturnCapsule(descriptor);
     skipNextRemoval.current = true;
-  }, []);
+  }, [descriptor, invalidateReturnCapsule]);
+
+  const dispatchDismiss = React.useCallback(() => {
+    skipNextRemoval.current = true;
+    navigation.dispatch(CommonActions.goBack());
+  }, [navigation]);
+
+  const dismissDistance =
+    dismissOptions?.distance != null &&
+    Number.isFinite(dismissOptions.distance) &&
+    dismissOptions.distance > 0
+      ? dismissOptions.distance
+      : Math.max(1, windowHeight * 0.72);
+  const dismissEnabled =
+    descriptor != null &&
+    isFocused &&
+    dismissOptions != null &&
+    dismissOptions.enabled !== false;
+
+  React.useEffect(() => {
+    if (!dismissEnabled || !descriptor) {
+      registerDismissGesture(dismissOwner.current, null);
+      return;
+    }
+    registerDismissGesture(dismissOwner.current, {
+      request: {
+        direction: "close",
+        ...descriptor,
+        interaction: "interactive",
+        action: dispatchDismiss,
+        fallback: dispatchDismiss,
+      },
+      distance: dismissDistance,
+      scrollOffset: dismissOptions.scrollOffset,
+    });
+    return () => registerDismissGesture(dismissOwner.current, null);
+  }, [
+    descriptorKey,
+    dismissDistance,
+    dismissEnabled,
+    dismissOptions?.scrollOffset,
+    dispatchDismiss,
+    registerDismissGesture,
+  ]);
 
   return React.useMemo(() => ({ skipNextRemoval: skip }), [skip]);
+}
+
+export function useSharedTransitionRemoval(
+  descriptor?: SharedTransitionRemovalDescriptor,
+  removalPolicy?: SharedTransitionRemovalPolicy
+): SharedTransitionRemovalHandle {
+  return useSharedTransitionRemovalInternal(descriptor, removalPolicy);
+}
+
+/**
+ * Coordinates every removal path and installs a full-screen downward drag.
+ * Use this in place of `useSharedTransitionRemoval` on expandable card screens.
+ */
+export function useSharedTransitionDismiss(
+  descriptor?: SharedTransitionRemovalDescriptor,
+  options: SharedTransitionDismissOptions = {},
+  removalPolicy?: SharedTransitionRemovalPolicy
+): SharedTransitionRemovalHandle {
+  return useSharedTransitionRemovalInternal(descriptor, removalPolicy, options);
 }

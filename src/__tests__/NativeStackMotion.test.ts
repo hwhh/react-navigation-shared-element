@@ -32,6 +32,7 @@ describe("native-stack motion policy", () => {
       createProgressAnimation({
         motion: "spring",
         duration: 420,
+        velocity: 1.5,
         reduceMotion: ReduceMotion.Never,
         onComplete,
       })
@@ -40,6 +41,7 @@ describe("native-stack motion policy", () => {
       1,
       {
         duration: 420,
+        velocity: 1.5,
         dampingRatio: 0.87,
         overshootClamping: true,
         reduceMotion: ReduceMotion.Never,
@@ -72,6 +74,24 @@ describe("native-stack motion policy", () => {
     );
     expect(withSpring).not.toHaveBeenCalled();
     expect(motionDurationUpperBound("timing", 520)).toBe(520);
+  });
+
+  it("uses the same clock policy when a cancelled drag settles back to zero", () => {
+    const onComplete = jest.fn();
+
+    createProgressAnimation({
+      motion: "timing",
+      duration: 180,
+      reduceMotion: ReduceMotion.Never,
+      target: 0,
+      onComplete,
+    });
+
+    expect(withTiming).toHaveBeenCalledWith(
+      0,
+      expect.objectContaining({ duration: 180 }),
+      onComplete
+    );
   });
 
   it.each([

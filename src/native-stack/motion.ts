@@ -7,14 +7,9 @@ import {
 } from "react-native-reanimated";
 
 import type { SharedTransitionMotion } from "./types";
+export { unitProgress } from "./progress";
 
 const SPRING_SETTLING_FACTOR = 1.5;
-
-export function unitProgress(value: number): number {
-  "worklet";
-  if (!Number.isFinite(value)) return 0;
-  return Math.max(0, Math.min(1, value));
-}
 
 /** Upper bound for the animation itself, before coordinator deadline slack. */
 export function motionDurationUpperBound(
@@ -30,27 +25,33 @@ export function createProgressAnimation({
   motion,
   duration,
   reduceMotion,
+  target = 1,
+  velocity = 0,
   onComplete,
 }: {
   motion: SharedTransitionMotion;
   duration: number;
   reduceMotion: ReduceMotion;
+  target?: 0 | 1;
+  /** Initial velocity in normalized progress units per second. */
+  velocity?: number;
   onComplete: AnimationCallback;
 }): number {
   if (motion === "spring") {
     return withSpring(
-      1,
+      target,
       {
         duration,
         dampingRatio: 0.87,
         overshootClamping: true,
+        velocity: Number.isFinite(velocity) ? velocity : 0,
         reduceMotion,
       },
       onComplete
     );
   }
   return withTiming(
-    1,
+    target,
     {
       duration,
       easing: Easing.bezier(0.22, 1, 0.36, 1),

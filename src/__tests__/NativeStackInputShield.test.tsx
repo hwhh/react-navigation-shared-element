@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Platform, Pressable } from "react-native";
+import { Pressable } from "react-native";
 import {
   act,
   create,
@@ -23,7 +23,6 @@ jest.mock("react-native", () => ({
     addEventListener: () => ({ remove: jest.fn() }),
     isReduceMotionEnabled: () => Promise.resolve(false),
   },
-  Platform: { OS: "ios" },
   Pressable: "Pressable",
   StyleSheet: { create: (styles: unknown) => styles },
   View: "View",
@@ -38,18 +37,38 @@ jest.mock("react-native-reanimated", () => ({
     System: "system",
   },
   runOnJS: (callback: (...args: unknown[]) => unknown) => callback,
+  useDerivedValue: (factory: () => unknown) => ({ value: factory() }),
   useReducedMotion: () => false,
   useSharedValue: (value: number) => ({ value }),
   withSpring: jest.fn((value: number) => value),
   withTiming: jest.fn((value: number) => value),
 }));
 
-jest.mock("react-native-screens", () => ({
-  FullWindowOverlay: "FullWindowOverlay",
-}));
+jest.mock("react-native-gesture-handler", () => {
+  const pan: Record<string, unknown> = {};
+  for (const method of [
+    "enabled",
+    "manualActivation",
+    "onTouchesDown",
+    "onTouchesMove",
+    "onUpdate",
+    "onEnd",
+    "onFinalize",
+  ]) {
+    pan[method] = jest.fn(() => pan);
+  }
+  return {
+    Gesture: { Pan: jest.fn(() => pan) },
+    GestureDetector: "GestureDetector",
+  };
+});
 
 jest.mock("@hwhh/react-native-shared-element/reanimated", () => ({
   ReanimatedSharedElementTransition: "SharedElementTransition",
+}));
+
+jest.mock("@hwhh/react-native-shared-element", () => ({
+  SharedElement: "PrimitiveSharedElement",
 }));
 
 let coordinator: CoordinatorContextValue | null = null;
@@ -94,7 +113,6 @@ describe("SharedTransitionProvider input shield", () => {
   let tree: ReactTestRenderer;
 
   beforeEach(() => {
-    Object.assign(Platform, { OS: "ios" });
     coordinator = null;
     onPress.mockReset();
     act(() => {
@@ -119,15 +137,12 @@ describe("SharedTransitionProvider input shield", () => {
       accessibilityElementsHidden: false,
       importantForAccessibility: "auto",
     });
-    expect(tree.root.findAllByType("FullWindowOverlay" as never)).toHaveLength(
-      0
-    );
 
     act(() => tree.root.findByProps({ testID: "control" }).props.onPress());
     expect(onPress).toHaveBeenCalledTimes(1);
   });
 
-  it("mounts a full-window native hit target for every active session", () => {
+  it("mounts an in-surface hit target for every active session", () => {
     startSession();
 
     expect(navigationTree(tree.root).props).toMatchObject({
@@ -135,31 +150,34 @@ describe("SharedTransitionProvider input shield", () => {
       accessibilityElementsHidden: true,
       importantForAccessibility: "no-hide-descendants",
     });
-    const fullWindowOverlay = tree.root.findByType(
-      "FullWindowOverlay" as never
+    const shield = tree.root.find(
+      (node) => node.type === "View" && node.props.collapsable === false
     );
-    const shield = fullWindowOverlay.findByType("View" as never);
     expect(shield.props).toMatchObject({
       collapsable: false,
       pointerEvents: "auto",
-      style: { position: "absolute", inset: 0 },
     });
+    expect(shield.props.style).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ position: "absolute", inset: 0 }),
+      ])
+    );
   });
 
-  it("uses the same hit target for Android's absolute transition layer", () => {
-    Object.assign(Platform, { OS: "android" });
+  it("uses the same absolute transition layer on every platform", () => {
     startSession();
 
-    expect(tree.root.findAllByType("FullWindowOverlay" as never)).toHaveLength(
-      0
-    );
     const shield = tree.root.find(
       (node) => node.type === "View" && node.props.collapsable === false
     );
     expect(shield.props).toMatchObject({
       pointerEvents: "auto",
-      style: { position: "absolute", inset: 0 },
     });
+    expect(shield.props.style).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ position: "absolute", inset: 0 }),
+      ])
+    );
   });
 
   it("falls back normally when every optional source is unmounted", () => {
@@ -198,9 +216,6 @@ describe("SharedTransitionProvider input shield", () => {
     expect(action).not.toHaveBeenCalled();
     expect(onFailure).not.toHaveBeenCalled();
     expect(navigationTree(tree.root).props.pointerEvents).toBe("auto");
-    expect(tree.root.findAllByType("FullWindowOverlay" as never)).toHaveLength(
-      0
-    );
   });
 
   it("keeps mounted siblings exact while skipping an optional source", () => {

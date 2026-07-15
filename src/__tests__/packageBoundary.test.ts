@@ -1,5 +1,32 @@
 import { readFileSync } from "node:fs";
 
+const dependencySections = [
+  "dependencies",
+  "devDependencies",
+  "optionalDependencies",
+  "peerDependencies",
+  "resolutions",
+] as const;
+
+function assertPublishableManifest(candidate: Record<string, unknown>) {
+  for (const section of dependencySections) {
+    const entries = candidate[section];
+    if (!entries || typeof entries !== "object") continue;
+    for (const [name, range] of Object.entries(entries)) {
+      if (
+        typeof range === "string" &&
+        (/^(?:file|link|portal):/i.test(range) ||
+          range.startsWith("/") ||
+          /^[A-Za-z]:[\\/]/.test(range))
+      ) {
+        throw new Error(
+          `Package manifest contains a local ${section} entry: ${name}@${range}`
+        );
+      }
+    }
+  }
+}
+
 describe("package boundary", () => {
   const manifest = JSON.parse(readFileSync("package.json", "utf8"));
 
@@ -25,7 +52,7 @@ describe("package boundary", () => {
     const completeBoundary = provider.slice(
       provider.indexOf('session?.phase !== "complete"'),
       provider.indexOf(
-        "React.useEffect(() => {\n    if (session || !callbacks.current)"
+        "React.useEffect(() => {\n    if (!session) idleCallbacks.flush"
       )
     );
 
@@ -40,34 +67,31 @@ describe("package boundary", () => {
     ).toBeLessThan(completeBoundary.indexOf("locked.current = false"));
   });
 
-  it("renders iOS native-stack transitions above presented view controllers", () => {
+  it("keeps native-stack transitions in the mounted Fabric surface", () => {
     const provider = readFileSync(
       "src/native-stack/SharedTransitionProvider.tsx",
       "utf8"
     );
 
-    expect(provider).toContain(
-      'import { FullWindowOverlay } from "react-native-screens"'
-    );
-    expect(provider).toContain('Platform.OS === "ios"');
-    expect(provider).toContain(
-      "<FullWindowOverlay>{content}</FullWindowOverlay>"
-    );
+    expect(provider).not.toContain('from "react-native-screens"');
+    expect(provider).toContain("return content");
+    expect(provider).toContain("mounted Fabric surface");
+    expect(provider).toContain("capture lifecycle events never reach JS");
   });
 
   it("requires the exact Fabric primitive protocol without claiming native-stack", () => {
     expect(manifest.peerDependencies["@hwhh/react-native-shared-element"]).toBe(
-      "0.9.0-rc0-fabric.5"
+      "0.9.0-rc0-fabric.6"
     );
     expect(manifest.devDependencies["@hwhh/react-native-shared-element"]).toBe(
-      "0.9.0-rc0-fabric.5"
+      "0.9.0-rc0-fabric.6"
     );
     expect(manifest.name).toBe("@hwhh/react-navigation-shared-element");
     expect(manifest.publishConfig).toEqual({
       access: "restricted",
       registry: "https://npm.pkg.github.com",
     });
-    expect(manifest.version).toBe("4.0.0-rc.5");
+    expect(manifest.version).toBe("4.0.0-rc.6");
     expect(manifest.repository.url).toContain(
       "hwhh/react-navigation-shared-element"
     );
@@ -90,26 +114,38 @@ describe("package boundary", () => {
     expect(manifest.peerDependenciesMeta["react-native-reanimated"]).toEqual({
       optional: true,
     });
+    expect(manifest.peerDependencies).not.toHaveProperty(
+      "react-native-screens"
+    );
+    expect(manifest.devDependencies).not.toHaveProperty("react-native-screens");
     for (const peer of [
       "@react-navigation/stack",
       "react-native-gesture-handler",
       "react-native-safe-area-context",
-      "react-native-screens",
     ]) {
       expect(manifest.peerDependenciesMeta[peer]).toEqual({ optional: true });
     }
-    for (const dependencies of [
-      manifest.dependencies,
-      manifest.devDependencies,
-      manifest.peerDependencies,
+    // The checked-in resolution is an explicit local-development fixture while
+    // the native primitive is validated in parallel. Publication removes that
+    // field; the package check applies this same policy to the real manifest.
+    const publishableManifest = Object.fromEntries(
+      Object.entries(manifest).filter(([section]) => section !== "resolutions")
+    );
+    expect(() => assertPublishableManifest(publishableManifest)).not.toThrow();
+
+    for (const localResolution of [
+      "portal:/Users/developer/worktrees/native-core",
+      "file:/Users/developer/native-core",
+      "file:C:\\Users\\developer\\native-core",
     ]) {
-      expect(Object.values(dependencies)).not.toEqual(
-        expect.arrayContaining([
-          expect.stringMatching(
-            /^(?:file|link|portal):|^(?:\/|[A-Za-z]:[\\/])/
-          ),
-        ])
-      );
+      expect(() =>
+        assertPublishableManifest({
+          ...publishableManifest,
+          resolutions: {
+            "@hwhh/react-native-shared-element": localResolution,
+          },
+        })
+      ).toThrow(/local resolutions entry/);
     }
   });
 

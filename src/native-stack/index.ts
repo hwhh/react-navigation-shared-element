@@ -22,7 +22,9 @@ export type {
   SharedTransitionRequest,
 } from "./types";
 export {
+  useSharedTransitionDismiss,
   useSharedTransitionRemoval,
+  type SharedTransitionDismissOptions,
   type SharedTransitionRemovalDescriptor,
   type SharedTransitionRemovalHandle,
   type SharedTransitionRemovalPolicy,

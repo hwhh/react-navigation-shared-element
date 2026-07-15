@@ -114,10 +114,20 @@ export function SharedElement({
 }
 
 export function useSharedTransition(): SharedTransitionController {
-  const { begin, deferUntilIdle, phase, direction, failure } = useCoordinator();
+  const {
+    begin,
+    canBeginInteractive,
+    deferUntilIdle,
+    settleInteractive,
+    phase,
+    direction,
+    failure,
+  } = useCoordinator();
   return {
     begin,
+    canBeginInteractive,
     deferUntilIdle,
+    settleInteractive,
     phase,
     direction,
     failure,
