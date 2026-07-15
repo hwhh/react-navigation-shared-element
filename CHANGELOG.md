@@ -5,6 +5,56 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 `4.0.0-rc.1` section are inherited from upstream
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element).
 
+## [4.0.0-rc.6] - 2026-07-14
+
+### Added
+
+- Native-stack openings retain an immutable return capsule, so the same native
+  captures and exact endpoint identities drive a symmetric close without
+  depending on a detached or virtualized source screen.
+- `useSharedTransitionDismiss` coordinates a full-screen downward drag with
+  optional UI-thread scroll-offset arbitration. Release velocity feeds the same
+  session spring used by automatic motion.
+- Element configs accept a `surface` composition layer below semantic title,
+  amount, and avatar lanes.
+
+### Changed
+
+- Coordinated destinations are ordinary native-stack `card` screens. The
+  provider-root compositor replaces the former transparent-modal contract while
+  navigator animation and its competing gesture remain disabled.
+- Foreground elements capture first, surface owners capture with their nested
+  semantic pixels leased out, and the scene backdrop captures last. The
+  cumulative leases prevent doubled text, avatars, and translucent card edges.
+- Opening reveals the live destination beneath the still-opaque backdrop once
+  exact destinations are ready; retained close MOVE lanes render refreshed END
+  pixels while geometry returns to START.
+
+### Fixed
+
+- Interactive tracking no longer shares the animation deadline, so a held drag
+  cannot time out. Capture failures cancel tentative dismissals, failed pops
+  release coordinator ownership, and input is shielded after finger-up through
+  navigation restoration.
+
+## [4.0.0-rc.5] - 2026-07-14
+
+### Added
+
+- Native-stack `Provider` accepts one session-wide `motion` policy. `timing`
+  remains the compatibility default; `spring` uses a bounded duration-based
+  Reanimated spring for every shared element and the route composition clock.
+- Element configs accept `optionalSource: true` for virtualized semantic parts.
+  An absent optional source is skipped before capture while every mounted
+  sibling retains the exact lifecycle protocol; an all-optional miss uses the
+  ordinary navigation fallback without reporting a transition failure.
+
+### Fixed
+
+- Route opacity now treats non-finite progress as zero and clamps the shared
+  clock to unit progress, preventing invalid animation samples from blanking a
+  scene.
+
 ## [4.0.0-rc.4] - 2026-07-14
 
 ### Fixed
@@ -39,7 +89,7 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 
 ### Changed
 
-- The full-window transition surface now absorbs input for the complete session
+- The root-surface transition overlay now absorbs input for the complete session
   on iOS and Android, including native-stack controls outside the provider's
   React subtree. Navigation input is restored after endpoint restoration as
   before; the public API and accessibility contract are unchanged.
@@ -126,14 +176,12 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 
 - Fix `defaultNavigationOptions` when it's a function. (thanks @praveen-me)
 
-
 # [2.1.0](https://github.com/IjzerenHein/react-navigation-shared-element/compare/v2.0.2...v2.1.0) (2020-02-22)
 
 ### Bug Fixes
 
 - Fix no transition when navigators are nested inside `createSharedElementStackNavigator`.
 - Fix exception when nesting a Navigator inside `createSharedElementStackNavigator`.
-
 
 ## [2.0.2](https://github.com/IjzerenHein/react-navigation-shared-element/compare/v2.0.1...v2.0.2) (2020-02-13)
 
@@ -142,15 +190,14 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 - Fix `defaultNavigationOptions` settings not working for `createSharedElementStackNavigator`
 - Add missing typings to `createSharedElementStackNavigator` for routeConfig and navigatorConfig.
 
-
 ## [2.0.1](https://github.com/IjzerenHein/react-navigation-shared-element/compare/v2.0.0...v2.0.1) (2020-02-09)
 
-* Add support for react-navigation-stack@2
-* Add support for nested navigators
+- Add support for react-navigation-stack@2
+- Add support for nested navigators
 
 ### BREAKING CHANGES
 
-* The `createSharedElementStackNavigator` function has changed. It no longer takes the `createStackNavigator` function as an input.
+- The `createSharedElementStackNavigator` function has changed. It no longer takes the `createStackNavigator` function as an input.
 
 Previous (v1):
 
@@ -182,7 +229,6 @@ const stackNav = createSharedElementStackNavigator(
 );
 ```
 
-
 # [1.0.0](https://github.com/IjzerenHein/react-navigation-shared-element/compare/v0.5.0...v1.0.0) (2020-01-26)
 
 - update major version to `1` to correspond to `react-navigation-stack@1`
@@ -191,109 +237,75 @@ const stackNav = createSharedElementStackNavigator(
 
 - fixed type information on `SharedElement` to support all underlying props (thanks @iamsuneeth)
 
-
 # [0.5.0](https://github.com/IjzerenHein/react-navigation-shared-element/compare/v0.4.6...v0.5.0) (2019-09-06)
-
 
 ### chore
 
-* renamed package to `react-navigation-shared-element` ([47f6a8a](https://github.com/IjzerenHein/react-navigation-shared-element/commit/47f6a8a))
-
+- renamed package to `react-navigation-shared-element` ([47f6a8a](https://github.com/IjzerenHein/react-navigation-shared-element/commit/47f6a8a))
 
 ### BREAKING CHANGES
 
-* The package has been renamed to `react-navigation-shared-element`
-
-
+- The package has been renamed to `react-navigation-shared-element`
 
 ## [0.4.5](https://github.com/IjzerenHein/react-navigation-shared-element/compare/v0.4.4...v0.4.5) (2019-09-04)
 
-
 ### Bug Fixes
 
-* fixed no transition on initial route ([edde1d1](https://github.com/IjzerenHein/react-navigation-shared-element/commit/edde1d1))
-
-
+- fixed no transition on initial route ([edde1d1](https://github.com/IjzerenHein/react-navigation-shared-element/commit/edde1d1))
 
 ## [0.4.4](https://github.com/IjzerenHein/react-navigation-shared-element/compare/v0.4.3...v0.4.4) (2019-09-03)
 
-
 ### Bug Fixes
 
-* fixed no or stale transition when switching route (goBack) too fast ([f154a93](https://github.com/IjzerenHein/react-navigation-shared-element/commit/f154a93))
-
-
+- fixed no or stale transition when switching route (goBack) too fast ([f154a93](https://github.com/IjzerenHein/react-navigation-shared-element/commit/f154a93))
 
 ## [0.4.3](https://github.com/IjzerenHein/react-navigation-shared-element/compare/v0.4.2...v0.4.3) (2019-09-02)
 
-
 ### Bug Fixes
 
-* fixed animation/resize/align fields & typing information ([df11a0f](https://github.com/IjzerenHein/react-navigation-shared-element/commit/df11a0f))
-
-
+- fixed animation/resize/align fields & typing information ([df11a0f](https://github.com/IjzerenHein/react-navigation-shared-element/commit/df11a0f))
 
 ## [0.4.2](https://github.com/IjzerenHein/react-navigation-shared-element/compare/v0.4.1...v0.4.2) (2019-09-02)
 
-
 ### Bug Fixes
 
-* fixed `onTransitionStart` exception ([5adb650](https://github.com/IjzerenHein/react-navigation-shared-element/commit/5adb650))
-
-
+- fixed `onTransitionStart` exception ([5adb650](https://github.com/IjzerenHein/react-navigation-shared-element/commit/5adb650))
 
 ## [0.4.1](https://github.com/IjzerenHein/react-navigation-shared-element/compare/v0.4.0...v0.4.1) (2019-09-01)
 
-
-
 # [0.4.0](https://github.com/IjzerenHein/react-navigation-shared-element/compare/v0.3.3...v0.4.0) (2019-09-01)
-
 
 ### Bug Fixes
 
-* fixed `navigation.setParams` not working ([c0a5f6a](https://github.com/IjzerenHein/react-navigation-shared-element/commit/c0a5f6a))
-
+- fixed `navigation.setParams` not working ([c0a5f6a](https://github.com/IjzerenHein/react-navigation-shared-element/commit/c0a5f6a))
 
 ### Features
 
-* added new API which supports pop as well ([9c4136d](https://github.com/IjzerenHein/react-navigation-shared-element/commit/9c4136d))
-
+- added new API which supports pop as well ([9c4136d](https://github.com/IjzerenHein/react-navigation-shared-element/commit/9c4136d))
 
 ### BREAKING CHANGES
 
-* The old API where the shared elements could be passed as props has been dropped. Instead you should define a static variable called `sharedElements` on your Screen component. That variable can be either a function or a static array. See the README for more details
-
-
+- The old API where the shared elements could be passed as props has been dropped. Instead you should define a static variable called `sharedElements` on your Screen component. That variable can be either a function or a static array. See the README for more details
 
 ## [0.3.3](https://github.com/IjzerenHein/react-navigation-shared-element/compare/v0.3.2...v0.3.3) (2019-08-30)
 
-
 ### Bug Fixes
 
-* fixed transitions not triggering in release builds ([56b11d3](https://github.com/IjzerenHein/react-navigation-shared-element/commit/56b11d3))
-
-
+- fixed transitions not triggering in release builds ([56b11d3](https://github.com/IjzerenHein/react-navigation-shared-element/commit/56b11d3))
 
 ## [0.3.2](https://github.com/IjzerenHein/react-navigation-shared-element/compare/v0.3.1...v0.3.2) (2019-08-30)
 
-
 ### Bug Fixes
 
-* fixed funky transition stuff from happening when popping a route ([4567dc6](https://github.com/IjzerenHein/react-navigation-shared-element/commit/4567dc6))
-* fixed routeConfigs that used {screen: Component} style config ([00c74a5](https://github.com/IjzerenHein/react-navigation-shared-element/commit/00c74a5))
-
-
+- fixed funky transition stuff from happening when popping a route ([4567dc6](https://github.com/IjzerenHein/react-navigation-shared-element/commit/4567dc6))
+- fixed routeConfigs that used {screen: Component} style config ([00c74a5](https://github.com/IjzerenHein/react-navigation-shared-element/commit/00c74a5))
 
 ## [0.3.1](https://github.com/IjzerenHein/react-navigation-shared-element/compare/v0.3.0...v0.3.1) (2019-08-29)
 
-
 ### Features
 
-* added support for nested stack navigators ([69ddd7a](https://github.com/IjzerenHein/react-navigation-shared-element/commit/69ddd7a))
-
-
+- added support for nested stack navigators ([69ddd7a](https://github.com/IjzerenHein/react-navigation-shared-element/commit/69ddd7a))
 
 # [0.3.0](https://github.com/IjzerenHein/react-navigation-shared-element/compare/v0.2.1...v0.3.0) (2019-08-29)
-
 
 ### Initial release

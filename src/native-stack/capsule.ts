@@ -1,0 +1,172 @@
+import {
+  normalizeTransitionElements,
+  type SessionElement,
+  type SharedTransitionSession,
+} from "./stateMachine";
+import type {
+  ResolvedSharedTransitionElement,
+  SharedTransitionElement,
+  SharedTransitionInteraction,
+  SharedTransitionMotion,
+} from "./types";
+
+export type ReturnCapsule = Readonly<{
+  fromRoute: string;
+  toRoute: string;
+  elements: readonly SessionElement[];
+}>;
+
+type ReturnRequest = Readonly<{
+  fromRoute: string;
+  toRoute: string;
+  elements: readonly SharedTransitionElement[];
+}>;
+
+const DEFAULT_RETAINED_CAPSULE_DEPTH = 2;
+const MAX_RETAINED_CAPSULE_DEPTH = 8;
+
+/** Normalizes the public depth option while preserving a hard bitmap ceiling. */
+export function normalizeRetainedDepth(value: number | undefined) {
+  if (value == null || !Number.isFinite(value)) {
+    return DEFAULT_RETAINED_CAPSULE_DEPTH;
+  }
+  return Math.min(MAX_RETAINED_CAPSULE_DEPTH, Math.max(1, Math.trunc(value)));
+}
+
+function sameConfig(
+  opening: ResolvedSharedTransitionElement,
+  closing: ResolvedSharedTransitionElement
+) {
+  return (
+    opening.id === closing.id &&
+    opening.fromId === closing.toId &&
+    opening.toId === closing.fromId &&
+    opening.animation === closing.animation &&
+    opening.resize === closing.resize &&
+    opening.align === closing.align &&
+    (opening.layer ?? "foreground") === (closing.layer ?? "foreground")
+  );
+}
+
+export function createReturnCapsule(
+  session: SharedTransitionSession
+): ReturnCapsule {
+  if (
+    session.direction !== "open" ||
+    session.phase !== "complete" ||
+    session.failure ||
+    session.active
+  ) {
+    throw new Error("Only a successfully restored opening can be retained");
+  }
+  return {
+    fromRoute: session.fromRoute,
+    toRoute: session.toRoute,
+    elements: session.elements,
+  };
+}
+
+export function returnCapsuleMatches(
+  capsule: ReturnCapsule,
+  request: ReturnRequest
+) {
+  if (
+    request.fromRoute !== capsule.toRoute ||
+    request.toRoute !== capsule.fromRoute
+  ) {
+    return false;
+  }
+  let closing: readonly ResolvedSharedTransitionElement[];
+  try {
+    closing = normalizeTransitionElements(request.elements);
+  } catch {
+    return false;
+  }
+  const opening = capsule.elements.filter(
+    (element) => element.kind === "element"
+  );
+  return (
+    opening.length === closing.length &&
+    opening.every((element, index) =>
+      sameConfig(element.config, closing[index])
+    )
+  );
+}
+
+export function findReturnCapsule(
+  capsules: readonly ReturnCapsule[],
+  request: ReturnRequest
+) {
+  for (let index = capsules.length - 1; index >= 0; index--) {
+    const capsule = capsules[index];
+    if (returnCapsuleMatches(capsule, request)) return { capsule, index };
+  }
+  return null;
+}
+
+/** Consumes the selected return point and every newer stale descendant. */
+export function consumeReturnCapsule(
+  capsules: readonly ReturnCapsule[],
+  capsule: ReturnCapsule
+) {
+  const index = capsules.lastIndexOf(capsule);
+  return index < 0 ? capsules : capsules.slice(0, index);
+}
+
+/**
+ * Appends an opening to the newest valid parent chain, replacing stale sibling
+ * descendants left by direct navigation before enforcing the bitmap bound.
+ */
+export function retainReturnCapsule(
+  capsules: readonly ReturnCapsule[],
+  capsule: ReturnCapsule,
+  maxDepth = DEFAULT_RETAINED_CAPSULE_DEPTH
+) {
+  let parentIndex = -1;
+  for (let index = capsules.length - 1; index >= 0; index--) {
+    if (capsules[index].toRoute === capsule.fromRoute) {
+      parentIndex = index;
+      break;
+    }
+  }
+  const parentChain = parentIndex < 0 ? [] : capsules.slice(0, parentIndex + 1);
+  return parentChain.concat(capsule).slice(-normalizeRetainedDepth(maxDepth));
+}
+
+export function createRetainedCloseSession({
+  id,
+  capsule,
+  duration,
+  motion,
+  interaction,
+}: {
+  id: number;
+  capsule: ReturnCapsule;
+  duration: number;
+  motion: SharedTransitionMotion;
+  interaction: SharedTransitionInteraction;
+}): SharedTransitionSession {
+  return {
+    id,
+    direction: "close",
+    fromRoute: capsule.toRoute,
+    toRoute: capsule.fromRoute,
+    duration,
+    motion,
+    interaction,
+    retained: true,
+    outcome: "pending",
+    phase: "rearming",
+    navigation: "deferred",
+    active: true,
+    degraded: false,
+    failure: null,
+    elements: capsule.elements.map((element) => ({
+      ...element,
+      startReady: false,
+      endReady: false,
+      ready: false,
+      restored: false,
+    })),
+  };
+}

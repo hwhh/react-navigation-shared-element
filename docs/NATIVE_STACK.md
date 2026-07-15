@@ -10,19 +10,19 @@ The division of responsibility is deliberate:
 - Reanimated 4 supplies one UI-thread `SharedValue<number>` for every element in a session.
 - This package owns the deterministic capture/readiness/restoration protocol.
 - `Scene` composes the incoming/outgoing route opacity from that same Reanimated clock.
-- On iOS, the active clone surface is hosted in `react-native-screens`' `FullWindowOverlay`, above presented native
-  view controllers; Android keeps the same surface as an absolute provider sibling.
+- The active clone surface is an absolute provider sibling on both platforms. It stays in the same mounted Fabric
+  surface as its lifecycle event target, above the app-owned navigator.
 - Your app owns the navigator and supplies the open or close action.
 
 ## Requirements
 
 - React Native 0.86 with Fabric enabled.
-- `@hwhh/react-native-shared-element 0.9.0-rc0-fabric.5` with the exact endpoint lifecycle protocol and `./reanimated` entry point.
-- `react-native-reanimated >=4.5 <5` and `react-native-worklets >=0.10 <1`.
-- `react-native-screens >=4.25 <5` for the iOS `FullWindowOverlay` presentation plane.
+- `@hwhh/react-native-shared-element 0.9.0-rc0-fabric.6` with the exact endpoint lifecycle protocol and `./reanimated` entry point.
+- `react-native-gesture-handler >=2.28` for the package-owned downward dismiss gesture.
+- `react-native-reanimated >=4.5 <5` and `react-native-worklets >=0.10.1 <1`.
 - A native-stack route whose competing navigator animation and interactive gesture are disabled while this coordinator
-  owns the transition. Coordinated destination screens must use `presentation: "transparentModal"` so native-stack
-  retains the previous route as the compositor backing surface.
+  owns the transition. Coordinated destinations remain ordinary `presentation: "card"` screens; the provider's
+  root-surface compositor owns continuity above native-stack.
 
 This entry point does not import `@react-navigation/stack` or its gesture/safe-area peers. Those optional package peers
 belong only to the root and `./js-stack` legacy adapter.
@@ -32,25 +32,25 @@ belong only to the root and `./js-stack` legacy adapter.
   screenOptions={{
     animation: "none",
     gestureEnabled: false,
-    contentStyle: { backgroundColor: "transparent" },
+    presentation: "card",
   }}
 >
   <Stack.Screen name="Expenses" component={ExpenseList} />
   <Stack.Screen
     name="Expense"
     component={ExpenseDetail}
-    options={{ presentation: "transparentModal" }}
+    options={{ presentation: "card" }}
   />
 </Stack.Navigator>
 ```
 
-`contentStyle: { backgroundColor: "transparent" }` alone is not sufficient. Without `transparentModal`, native-stack
-may remove or cover the source route before the shared overlay is ready, exposing an unpainted frame. `Scene` owns the
-route cross-fade; keep each screen's real background on the `Scene` style (or one of its descendants).
+Each screen should keep its real background on `Scene` (or one of its descendants). The provider captures a scene
+backdrop after its shared source leases are active, then renders that backdrop above the opaque native card until the
+destination endpoints are ready. No transparent route contract is required.
 
-Interactive native-stack swipe progress is not exposed to this coordinator. Use an app-owned close control for a
-coordinated transition; leave the native gesture enabled only on routes where a normal native-stack transition is
-acceptable.
+Interactive native-stack swipe progress is not exposed to this coordinator. Use `useSharedTransitionDismiss` for the
+package-owned downward card gesture, or an app-owned close control. Leave the native-stack gesture enabled only on
+routes where a normal native transition is acceptable.
 
 ## Setup
 
@@ -60,6 +60,7 @@ that is unique inside that scene.
 ```tsx
 import { NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import {
   Provider,
   Scene,
@@ -71,27 +72,32 @@ const Stack = createNativeStackNavigator();
 
 export function App() {
   return (
-    <Provider>
-      <NavigationContainer>
-        <Stack.Navigator
-          screenOptions={{
-            animation: "none",
-            gestureEnabled: false,
-            contentStyle: { backgroundColor: "transparent" },
-          }}
-        >
-          <Stack.Screen name="Expenses" component={ExpenseList} />
-          <Stack.Screen
-            name="Expense"
-            component={ExpenseDetail}
-            options={{ presentation: "transparentModal" }}
-          />
-        </Stack.Navigator>
-      </NavigationContainer>
-    </Provider>
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <Provider motion="spring">
+        <NavigationContainer>
+          <Stack.Navigator
+            screenOptions={{
+              animation: "none",
+              gestureEnabled: false,
+              presentation: "card",
+            }}
+          >
+            <Stack.Screen name="Expenses" component={ExpenseList} />
+            <Stack.Screen
+              name="Expense"
+              component={ExpenseDetail}
+              options={{ presentation: "card" }}
+            />
+          </Stack.Navigator>
+        </NavigationContainer>
+      </Provider>
+    </GestureHandlerRootView>
   );
 }
 ```
+
+`GestureHandlerRootView` must be the outer wrapper so the provider-owned dismiss
+detector and the app-owned navigator share the same Gesture Handler root.
 
 Use a predictable destination scene id. If the same logical destination can be pushed more than once, generate a unique
 scene id before `begin` and pass it in the navigation params; scene ids must be unique among mounted screens.
@@ -188,8 +194,8 @@ import {
 ```
 
 `coordinatedSharedTransitionNativeStackOptions` is the immutable coordinated preset used by the helper. It disables
-the competing navigator animation and gesture, hides the native header, retains the source with `transparentModal`,
-and keeps the native-stack content surface transparent.
+the competing navigator animation and gesture, hides the native header, keeps an ordinary `card` presentation,
+and leaves each screen's real content surface intact.
 
 ### Coordinating every removal path
 
@@ -213,10 +219,28 @@ removal.skipNextRemoval();
 navigation.goBack();
 ```
 
+Calling `skipNextRemoval()` is destructive for the hook's current descriptor:
+it invalidates that exact retained return capsule and every newer descendant
+before arming one uncoordinated removal. A missing or stale descriptor leaves
+other retained capsules unchanged.
+
 A removal policy receives `{ action, proceed, cancel }` and returns `"continue"` or `"handled"`. Returning
 `"handled"` transfers ownership to the policy until it calls `proceed` or `cancel`; repeated removal attempts are
 ignored during that ownership window. If the coordinator is busy, the hook retries once at committed idle and then
 falls back to the original removal without recursive scheduling.
+
+Expandable card screens can use `useSharedTransitionDismiss` in place of the
+removal hook. It installs the same removal guard plus a full-screen downward
+gesture. Pass a Reanimated `SharedValue<number>` through `scrollOffset` to
+activate dismissal only at the scroll view's top edge; `enabled` can exclude
+editing or mutation-locked states.
+
+```tsx
+useSharedTransitionDismiss(descriptor, {
+  enabled: !editing && !saving,
+  scrollOffset,
+});
+```
 
 ### Publishing remote state safely
 
@@ -268,15 +292,31 @@ type SharedTransitionElementConfig = {
   fromId?: string; // defaults to id
   toId?: string; // defaults to id
   animation?: "move" | "fade" | "fade-in" | "fade-out";
+  layer?: "surface" | "foreground"; // defaults to foreground
+  optionalSource?: boolean; // skip when its source is unmounted at begin
   resize?: "auto" | "stretch" | "clip" | "none";
   align?: SharedElementAlign;
   debug?: boolean;
 };
 ```
 
+`optionalSource` applies only at `begin`: an absent source entry is omitted from
+that session. If its source is mounted, the entry joins the exact lifecycle and
+its destination remains subject to the normal readiness or close-degradation
+rules. If every requested entry is skipped, the coordinator takes the ordinary
+navigation fallback without reporting a transition failure.
+
 `fromId` and `toId` support endpoints with different scene-local ids. Transition ids, resolved source ids, and resolved
 destination ids must each be unique in one request. Any number of elements can participate; all of them share one clock
 and one atomic active/restore state.
+
+Use one `layer: "surface"` entry for the visual owner of a card. It may wrap
+the real card, including the title and avatars also registered as foreground
+entries. The coordinator first captures and leases every foreground source,
+then captures the surface while those nested pixels are hidden. A full-screen
+destination endpoint can supply final geometry while the destination scene
+supplies body pixels. The clone surface still composes below the
+independently captured title, amount, and avatars.
 
 When the destination layout is mounted before its real content is available, keep the host stable and delay only its
 registration:
@@ -294,16 +334,32 @@ entry, or zero-content placeholder as the final capture target.
 
 The protocol is intentionally strict:
 
-1. Snapshot exact source nodes and mount every native transition.
-2. Wait for `start-ready` from every generation-matched source.
-3. On open, dispatch navigation only after that source barrier. On a normal close, retain the transparent-modal source
-   and defer the pop beyond the shared clock reaching `1`.
-4. Track destination mounts and wait for `ready` from every exact destination.
-5. On close, give detached or virtualized destinations a short remount window behind the still-opaque source route. A
-   target that still does not exist becomes a source-only fade-out; ready targets continue their configured transition.
-6. Start every element and the route scene handoff from the same Reanimated shared value.
-7. Set every transition inactive in one state change, then wait for every `restored` event before popping a close route
-   or unlocking the coordinator.
+1. Snapshot exact foreground sources and wait for their generation-matched
+   `start-ready` leases.
+2. Add surface sources without unmounting foreground capture hosts, then wait
+   for the surface leases. Nested semantic pixels are therefore absent from
+   each surface snapshot.
+3. Capture the scene backdrop after both source barriers, leaving holes where shared
+   pixels were removed and avoiding duplicate translucent/text rasters.
+4. Dispatch the opening navigation only after all source barriers.
+5. Capture foreground destinations first, then refresh their owning surface
+   with those nested pixels concealed. Reveal the live native card beneath the
+   still-opaque backdrop only after every exact destination is ready.
+6. Start every element, backdrop, and route handoff from the same Reanimated
+   shared value.
+7. On each successful nested opening, push an inactive return capsule with
+   immutable START captures and concrete endpoint identities. A close rearms
+   the newest matching capsule's foreground ENDs first, discards any newer
+   stale descendants, keeps its retained surface dormant and identity-stable,
+   then refreshes that surface after its nested pixels are concealed. It
+   reverses the same clock and defers `goBack` until every clone has landed. A
+   cancelled close restores that capsule; a committed close reveals the parent
+   capsule. A new opening reconciles direct-removed sibling branches before it
+   appends. `maxRetainedDepth` bounds native bitmap ownership (default `2`, hard
+   cap `8`); deeper history falls back to ordinary navigation.
+8. Set every transition inactive in one state change, then wait for every
+   `restored` event before unlocking the coordinator. A committed close keeps
+   the compositor above native-stack until its outgoing route is gone.
 
 Native lifecycle callbacks include `nodeHandle`, `surfaceId`, and `mountGeneration`. A callback from a recycled tag or a
 superseded session is ignored. A destination generation change after readiness fails the session instead of jumping to a
@@ -312,26 +368,35 @@ new view.
 React Activity may temporarily disconnect a paused tab's effects and native refs without replacing its Fabric hosts.
 `Scene` and `SharedElement` republish their retained exact identities when those lifecycles reconnect. Once a transition
 starts restoring, registry updates cannot replace its captured endpoints; only lifecycle events from those captured
-identities can complete restoration.
+identities can complete restoration. Because Activity disconnect and permanent removal share the same React lifecycle
+signals, neither one directly prunes return capsules; bounded reconciliation and newest-match close selection discard
+stale branches safely.
 
 Duplicate `Scene` route ids or duplicate `SharedElement` ids within one mounted scene throw immediately. Registration
 ownership tokens make late ref cleanup idempotent and prevent an old component from unregistering a newer mount.
 
 ## Reduced motion, deadlines, and failures
 
-System Reduce Motion is the default. The provider listens for accessibility changes and also passes Reanimated's system
-policy to `withTiming`. `reducedMotion="always"` and `reducedMotion="never"` are available for deterministic app policy
+System Reduce Motion is the default. The provider listens for accessibility changes and passes the selected policy to
+its Reanimated clock. `reducedMotion="always"` and `reducedMotion="never"` are available for deterministic app policy
 and tests.
 
-While a session owns the provider, its navigation subtree is non-interactive and hidden from accessibility traversal.
-The full-window transition surface is a native hit-test target for the same lifetime, so it also absorbs input aimed at
-native-stack controls outside that React subtree. This prevents hidden endpoints and transparent screens underneath the
-overlay from receiving accidental touches. Input is restored only after every native endpoint reports `restored` (or
-the bounded restoration deadline).
+`motion="timing"` is the compatibility default. `motion="spring"` selects a duration-based, overshoot-clamped spring
+for the whole session: route composition and every shared element still consume the same scalar clock. The provider
+snapshots this policy at `begin`, so a prop update cannot mix timing and spring motion during one transition.
+
+While a session owns the provider, its navigation subtree is hidden from
+accessibility traversal. Automatic motion and the post-release interactive
+settle also make the root-surface overlay a native hit-test target, absorbing
+input aimed at controls outside the React subtree. During finger tracking only,
+the gesture detector retains touch ownership without that shield. Input is
+restored after cancellation or after every committed endpoint reports
+`restored` (or the bounded restoration deadline).
 
 `phaseTimeoutMs` defaults to 2000 ms for source capture and destination readiness. `closeDestinationGraceMs` defaults to
 180 ms; it is the pre-pop window in which a detached close target can remount before only that missing element
-degrades to an in-place fade-out. Motion has a bounded deadline of `duration + 500 ms`. `restorationTimeoutMs` defaults
+degrades to an in-place fade-out. Timing has a bounded deadline of `duration + 500 ms`; spring allows Reanimated's
+documented 1.5x settling window before the same 500 ms slack. `restorationTimeoutMs` defaults
 to 750 ms. A timeout marks all transitions inactive together, uses the fallback only if navigation has not already
 occurred, and eventually clears the session even if native restoration events never arrive.
 

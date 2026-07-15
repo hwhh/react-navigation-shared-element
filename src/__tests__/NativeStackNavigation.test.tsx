@@ -2,9 +2,11 @@ import type { NavigationAction } from "@react-navigation/native";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 
 import {
+  type SharedTransitionDismissOptions,
   type SharedTransitionRemovalDescriptor,
   type SharedTransitionRemovalHandle,
   type SharedTransitionRemovalPolicy,
+  useSharedTransitionDismiss,
   useSharedTransitionRemoval,
 } from "../native-stack/navigation";
 import type { SharedTransitionRequest } from "../native-stack/types";
@@ -23,6 +25,9 @@ let mockRequest: SharedTransitionRequest | undefined;
 let mockRemovalHandle: SharedTransitionRemovalHandle | undefined;
 let mockDeferredCallbacks = new Set<() => void>();
 const mockDispatch = jest.fn();
+const mockGoBack = jest.fn(() => ({ type: "GO_BACK" } as NavigationAction));
+const mockInvalidateReturnCapsule = jest.fn();
+const mockRegisterDismissGesture = jest.fn();
 const mockCancelDeferred = jest.fn();
 const mockBegin = jest.fn((request: SharedTransitionRequest) => {
   mockRequest = request;
@@ -37,6 +42,7 @@ const mockDeferUntilIdle = jest.fn((callback: () => void) => {
 });
 
 jest.mock("@react-navigation/native", () => ({
+  CommonActions: { goBack: () => mockGoBack() },
   useNavigation: () => ({ dispatch: mockDispatch }),
   useIsFocused: () => mockFocused,
   usePreventRemove: (enabled: boolean, callback: PreventRemoveCallback) => {
@@ -44,10 +50,21 @@ jest.mock("@react-navigation/native", () => ({
   },
 }));
 
+jest.mock("react-native", () => ({
+  useWindowDimensions: () => ({ height: 844, width: 390 }),
+}));
+
 jest.mock("../native-stack/components", () => ({
   useSharedTransition: () => ({
     begin: mockBegin,
     deferUntilIdle: mockDeferUntilIdle,
+  }),
+}));
+
+jest.mock("../native-stack/context", () => ({
+  useCoordinator: () => ({
+    invalidateReturnCapsule: mockInvalidateReturnCapsule,
+    registerDismissGesture: mockRegisterDismissGesture,
   }),
 }));
 
@@ -69,6 +86,19 @@ function Probe({
   return null;
 }
 
+function DismissProbe({
+  transition,
+  options,
+  policy,
+}: {
+  transition?: SharedTransitionRemovalDescriptor;
+  options?: SharedTransitionDismissOptions;
+  policy?: SharedTransitionRemovalPolicy;
+}) {
+  mockRemovalHandle = useSharedTransitionDismiss(transition, options, policy);
+  return null;
+}
+
 function remove(action: NavigationAction) {
   act(() => mockPreventRemove?.({ data: { action } }));
 }
@@ -83,6 +113,9 @@ describe("useSharedTransitionRemoval", () => {
     mockRemovalHandle = undefined;
     mockDeferredCallbacks = new Set();
     mockDispatch.mockReset();
+    mockGoBack.mockClear();
+    mockInvalidateReturnCapsule.mockReset();
+    mockRegisterDismissGesture.mockReset();
     mockCancelDeferred.mockReset();
     mockBegin.mockReset();
     mockBegin.mockImplementation((request: SharedTransitionRequest) => {
@@ -197,16 +230,28 @@ describe("useSharedTransitionRemoval", () => {
     expect(mockDispatch).toHaveBeenCalledWith(action);
   });
 
-  it("uses one bypass for a destination that was intentionally removed", () => {
+  it("invalidates retained state before one destructive bypass", () => {
     const bypassed = { type: "GO_BACK" } as NavigationAction;
     act(() => mockRemovalHandle?.skipNextRemoval());
+    expect(mockInvalidateReturnCapsule).toHaveBeenCalledTimes(1);
+    expect(mockInvalidateReturnCapsule).toHaveBeenCalledWith(descriptor);
     remove(bypassed);
 
     expect(mockBegin).not.toHaveBeenCalled();
     expect(mockDispatch).toHaveBeenCalledWith(bypassed);
+    expect(
+      mockInvalidateReturnCapsule.mock.invocationCallOrder[0]
+    ).toBeLessThan(mockDispatch.mock.invocationCallOrder[0]);
 
     remove({ type: "GO_BACK" } as NavigationAction);
     expect(mockBegin).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not invalidate retained state when no descriptor exists", () => {
+    act(() => tree.update(<Probe policy={() => "handled"} />));
+    act(() => mockRemovalHandle?.skipNextRemoval());
+
+    expect(mockInvalidateReturnCapsule).not.toHaveBeenCalled();
   });
 
   it("does not guard without a descriptor or policy", () => {
@@ -352,6 +397,120 @@ describe("useSharedTransitionRemoval", () => {
 
     expect(mockDispatch).not.toHaveBeenCalled();
     expect(mockBegin).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats optional-source policy as descriptor identity", () => {
+    mockBegin.mockReturnValue(false);
+    act(() =>
+      tree.update(
+        <Probe
+          transition={{
+            ...descriptor,
+            elements: [{ id: "expense:1:surface" }],
+          }}
+        />
+      )
+    );
+    remove({ type: "GO_BACK" } as NavigationAction);
+
+    act(() =>
+      tree.update(
+        <Probe
+          transition={{
+            ...descriptor,
+            elements: [{ id: "expense:1:surface", optionalSource: true }],
+          }}
+        />
+      )
+    );
+
+    expect(mockCancelDeferred).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats composition layer as descriptor identity", () => {
+    mockBegin.mockReturnValue(false);
+    act(() =>
+      tree.update(
+        <Probe
+          transition={{
+            ...descriptor,
+            elements: [{ id: "expense:1:surface", layer: "surface" }],
+          }}
+        />
+      )
+    );
+    remove({ type: "GO_BACK" } as NavigationAction);
+
+    act(() =>
+      tree.update(
+        <Probe
+          transition={{
+            ...descriptor,
+            elements: [{ id: "expense:1:surface", layer: "foreground" }],
+          }}
+        />
+      )
+    );
+
+    expect(mockCancelDeferred).toHaveBeenCalledTimes(1);
+  });
+
+  it("registers one focused interactive dismiss using the same removal contract", () => {
+    const scrollOffset = { value: 0 };
+    act(() => {
+      tree.update(
+        <DismissProbe transition={descriptor} options={{ scrollOffset }} />
+      );
+    });
+
+    const registration = [...mockRegisterDismissGesture.mock.calls]
+      .reverse()
+      .find((call) => call[1] != null)?.[1];
+    expect(registration).toMatchObject({
+      distance: 844 * 0.72,
+      scrollOffset,
+      request: {
+        direction: "close",
+        interaction: "interactive",
+        ...descriptor,
+      },
+    });
+
+    act(() => registration.request.action());
+    expect(mockGoBack).toHaveBeenCalledTimes(1);
+    const action = mockDispatch.mock.calls[0][0] as NavigationAction;
+    remove(action);
+
+    expect(mockBegin).not.toHaveBeenCalled();
+    expect(mockDispatch).toHaveBeenCalledTimes(2);
+    expect(mockDispatch.mock.calls[1][0]).toBe(action);
+  });
+
+  it("unregisters the interactive dismiss when focus is lost", () => {
+    act(() => tree.update(<DismissProbe transition={descriptor} />));
+    const owner = [...mockRegisterDismissGesture.mock.calls]
+      .reverse()
+      .find((call) => call[1] != null)?.[0];
+
+    mockFocused = false;
+    act(() => tree.update(<DismissProbe transition={descriptor} />));
+
+    expect(mockRegisterDismissGesture).toHaveBeenLastCalledWith(owner, null);
+  });
+
+  it("preserves the removal policy for non-gesture back attempts", () => {
+    const policy = jest.fn(() => "handled" as const);
+    act(() =>
+      tree.update(<DismissProbe transition={descriptor} policy={policy} />)
+    );
+    const action = { type: "GO_BACK" } as NavigationAction;
+
+    remove(action);
+
+    expect(policy).toHaveBeenCalledWith(
+      expect.objectContaining({ action, proceed: expect.any(Function) })
+    );
+    expect(mockBegin).not.toHaveBeenCalled();
   });
 
   it("cancels pending ownership on unmount", () => {

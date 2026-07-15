@@ -13,6 +13,19 @@ import type {
 
 export type CoordinatorContextValue = {
   begin: (request: SharedTransitionRequest) => boolean;
+  canBeginInteractive: (request: SharedTransitionRequest) => boolean;
+  /** Velocity is normalized transition progress per second. */
+  settleInteractive: (commit: boolean, velocity?: number) => boolean;
+  registerDismissGesture: (
+    owner: RegistrationOwner,
+    registration: SharedTransitionDismissRegistration | null
+  ) => void;
+  invalidateReturnCapsule: (
+    descriptor: Pick<
+      SharedTransitionRequest,
+      "fromRoute" | "toRoute" | "elements"
+    >
+  ) => void;
   deferUntilIdle: (callback: () => void) => CancelDeferredCallback;
   registerScene: (
     routeId: string,
@@ -26,11 +39,20 @@ export type CoordinatorContextValue = {
     node: SharedElementNode | null
   ) => void;
   progress: SharedValue<number>;
+  gestureProgress: SharedValue<number>;
+  gestureTranslationY: SharedValue<number>;
+  interactiveReady: SharedValue<number>;
   sceneRole: (routeId: string) => SharedTransitionSceneRole;
   phase: SharedTransitionPhase;
   direction: SharedTransitionDirection | null;
   failure: SharedTransitionFailure | null;
 };
+
+export type SharedTransitionDismissRegistration = Readonly<{
+  request: SharedTransitionRequest;
+  scrollOffset?: SharedValue<number>;
+  distance: number;
+}>;
 
 export type SharedTransitionSceneRole =
   | "entering"
@@ -40,7 +62,13 @@ export type SharedTransitionSceneRole =
 
 export type SharedTransitionController = Pick<
   CoordinatorContextValue,
-  "begin" | "deferUntilIdle" | "phase" | "direction" | "failure"
+  | "begin"
+  | "canBeginInteractive"
+  | "settleInteractive"
+  | "deferUntilIdle"
+  | "phase"
+  | "direction"
+  | "failure"
 > & {
   isRunning: boolean;
 };

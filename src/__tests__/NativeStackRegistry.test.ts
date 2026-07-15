@@ -83,4 +83,17 @@ describe("native-stack exact node registry", () => {
     registry.registerScene("list", owner, node(1_001, 3));
     expect(changes).toBe(1);
   });
+
+  it("ignores stale scene cleanup after a replacement publishes", () => {
+    const registry = new SharedElementRegistry();
+    const oldOwner = {};
+    const newOwner = {};
+
+    registry.registerScene("list", oldOwner, node(1_001, 1));
+    registry.registerScene("list", oldOwner, null);
+    expect(registry.snapshot("list")).toBeNull();
+    registry.registerScene("list", newOwner, node(1_002, 1));
+    registry.registerScene("list", oldOwner, null);
+    expect(registry.snapshot("list")?.ancestor).toEqual(node(1_002, 1));
+  });
 });

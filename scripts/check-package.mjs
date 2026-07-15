@@ -65,6 +65,7 @@ for (const section of [
   "devDependencies",
   "optionalDependencies",
   "peerDependencies",
+  "resolutions",
 ]) {
   for (const [name, range] of Object.entries(manifest[section] ?? {})) {
     if (

@@ -7,13 +7,25 @@ import type {
 
 export type SharedTransitionDirection = "open" | "close";
 
+/** UI-thread clock policy shared by every element and route in a session. */
+export type SharedTransitionMotion = "timing" | "spring";
+
+/** Surfaces capture after, and compose below, foreground semantic clones. */
+export type SharedTransitionLayer = "surface" | "foreground";
+
+export type SharedTransitionInteraction = "automatic" | "interactive";
+
 export type SharedTransitionPhase =
   | "idle"
+  | "capturing-backdrop"
   | "capturing-source"
   | "source-ready"
   | "waiting-destination"
+  | "rearming"
   | "ready"
+  | "interacting"
   | "animating"
+  | "committing-navigation"
   | "restoring"
   | "complete";
 
@@ -27,6 +39,9 @@ export type SharedTransitionElementConfig = Readonly<{
   animation?: SharedElementAnimation;
   resize?: SharedElementResize;
   align?: SharedElementAlign;
+  layer?: SharedTransitionLayer;
+  /** Skip this entry when its source is not mounted at session start. */
+  optionalSource?: boolean;
   debug?: boolean;
 }>;
 
@@ -42,6 +57,8 @@ export type SharedTransitionRequest = Readonly<{
   /** Optional ordinary navigation path when no shared overlay runs. Called at most once. */
   fallback?: () => void;
   duration?: number;
+  /** Package-owned gestures use the same coordinator without a second clock. */
+  interaction?: SharedTransitionInteraction;
 }>;
 
 export type SharedTransitionFailureCode =
@@ -88,5 +105,7 @@ export type ResolvedSharedTransitionElement = Readonly<{
   animation?: SharedElementAnimation;
   resize?: SharedElementResize;
   align?: SharedElementAlign;
+  layer?: SharedTransitionLayer;
+  optionalSource?: boolean;
   debug?: boolean;
 }>;

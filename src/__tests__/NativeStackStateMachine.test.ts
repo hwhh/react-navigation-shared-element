@@ -1,4 +1,8 @@
 import {
+  createRetainedCloseSession,
+  createReturnCapsule,
+} from "../native-stack/capsule";
+import {
   immediateNavigationCallback,
   NavigationGate,
 } from "../native-stack/navigationGate";
@@ -10,6 +14,7 @@ import {
   normalizeTransitionElements,
   sharedTransitionReducer,
   shouldDispatchNavigation,
+  sourceCaptureStage,
   type SharedTransitionAction,
   type SharedTransitionLifecycle,
   type SharedTransitionSession,
@@ -53,6 +58,7 @@ function session(
     fromRoute: "list",
     toRoute: "detail",
     duration: 600,
+    motion: "timing",
     elements,
     sources: new Map([
       ["photo", endpoint(1)],
@@ -127,6 +133,60 @@ function degradedRestoringState() {
 }
 
 describe("native-stack shared transition state machine", () => {
+  it("orders foreground, surface, and backdrop capture barriers", () => {
+    const elements = normalizeTransitionElements([
+      { id: "surface", layer: "surface" },
+      "title",
+      "avatar",
+    ]);
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: createSharedTransitionSession({
+        id: 11,
+        firstTransitionId: 100,
+        direction: "open",
+        fromRoute: "list",
+        toRoute: "detail",
+        duration: 600,
+        motion: "timing",
+        elements,
+        sources: new Map([
+          ["surface", endpoint(1)],
+          ["title", endpoint(2)],
+          ["avatar", endpoint(3)],
+        ]),
+        destinations: new Map([
+          ["surface", null],
+          ["title", null],
+          ["avatar", null],
+        ]),
+        backdrop: endpoint(90),
+      }),
+    });
+
+    expect(state.session).toMatchObject({ phase: "capturing-source" });
+    expect(state.session?.elements.map((element) => element.kind)).toEqual([
+      "backdrop",
+      "element",
+      "element",
+      "element",
+    ]);
+    expect(sourceCaptureStage(state.session!.elements)).toBe("foreground");
+    state = event(state, 2, "start-ready");
+    expect(state.session?.phase).toBe("capturing-source");
+    state = event(state, 3, "start-ready");
+    expect(state.session?.phase).toBe("capturing-source");
+    expect(sourceCaptureStage(state.session!.elements)).toBe("surface");
+    state = event(state, 1, "start-ready");
+    expect(state.session?.phase).toBe("capturing-backdrop");
+    expect(sourceCaptureStage(state.session!.elements)).toBe("complete");
+    expect(event(state, 0, "ready").session?.phase).toBe("source-ready");
+    state = event(state, 0, "start-ready");
+    expect(state.session?.phase).toBe("capturing-backdrop");
+    state = event(state, 0, "ready");
+    expect(state.session?.phase).toBe("source-ready");
+  });
+
   it("captures every source before opening, then starts and restores as a group", () => {
     let state = reduce(initialSharedTransitionState, {
       type: "begin",
@@ -135,6 +195,7 @@ describe("native-stack shared transition state machine", () => {
 
     state = event(state, 0, "start-ready");
     expect(state.session?.phase).toBe("capturing-source");
+    expect(state.session?.motion).toBe("timing");
     expect(event(state, 0, "start-ready")).toBe(state);
     state = event(state, 1, "start-ready");
     expect(state.session?.phase).toBe("source-ready");
@@ -204,6 +265,129 @@ describe("native-stack shared transition state machine", () => {
       navigation: "deferred",
     });
     expect(shouldDispatchNavigation(state.session!)).toBe(true);
+  });
+
+  it("keeps a retained close opaque while navigation commits, then restores", () => {
+    const opened = {
+      ...session("open", true),
+      phase: "complete" as const,
+      active: false,
+      elements: session("open", true).elements.map((element) => ({
+        ...element,
+        startReady: true,
+        endReady: true,
+        ready: true,
+        restored: true,
+      })),
+    };
+    const capsule = createReturnCapsule(opened);
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: createRetainedCloseSession({
+        id: 12,
+        capsule,
+        duration: 520,
+        motion: "timing",
+        interaction: "automatic",
+      }),
+    });
+    state = event(state, 0, "ready");
+    state = event(state, 1, "ready");
+    expect(state.session?.phase).toBe("ready");
+    state = reduce(state, { type: "start-motion", sessionId: 12 });
+    state = reduce(state, { type: "finish-motion", sessionId: 12 });
+    expect(state.session).toMatchObject({
+      phase: "committing-navigation",
+      active: true,
+      outcome: "committed",
+    });
+    expect(shouldDispatchNavigation(state.session!)).toBe(true);
+
+    state = reduce(state, {
+      type: "navigation-dispatched",
+      sessionId: 12,
+      dispatch: "action",
+    });
+    state = reduce(state, { type: "destination-revealed", sessionId: 12 });
+    expect(state.session).toMatchObject({ phase: "restoring", active: false });
+    state = event(state, 0, "restored");
+    state = event(state, 1, "restored");
+    expect(state.session?.phase).toBe("complete");
+  });
+
+  it("returns an interactive close to its dormant capsule without navigation", () => {
+    const opened = {
+      ...session("open", true),
+      phase: "complete" as const,
+      active: false,
+      elements: session("open", true).elements.map((element) => ({
+        ...element,
+        startReady: true,
+        endReady: true,
+        ready: true,
+        restored: true,
+      })),
+    };
+    const capsule = createReturnCapsule(opened);
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: createRetainedCloseSession({
+        id: 12,
+        capsule,
+        duration: 520,
+        motion: "timing",
+        interaction: "interactive",
+      }),
+    });
+    state = event(state, 0, "ready");
+    state = event(state, 1, "ready");
+    state = reduce(state, { type: "start-motion", sessionId: 12 });
+    expect(state.session?.phase).toBe("interacting");
+    state = reduce(state, { type: "settle-interaction", sessionId: 12 });
+    state = reduce(state, { type: "cancel-motion", sessionId: 12 });
+
+    expect(state.session).toMatchObject({
+      phase: "restoring",
+      active: false,
+      outcome: "cancelled",
+      navigation: "deferred",
+    });
+    expect(shouldDispatchNavigation(state.session!)).toBe(false);
+  });
+
+  it("cancels an interactive close that fails before the user commits", () => {
+    const opened = {
+      ...session("open", true),
+      phase: "complete" as const,
+      active: false,
+      elements: session("open", true).elements.map((element) => ({
+        ...element,
+        startReady: true,
+        endReady: true,
+        ready: true,
+        restored: true,
+      })),
+    };
+    const capsule = createReturnCapsule(opened);
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: createRetainedCloseSession({
+        id: 12,
+        capsule,
+        duration: 520,
+        motion: "timing",
+        interaction: "interactive",
+      }),
+    });
+
+    state = event(state, 0, "capture-failed");
+
+    expect(state.session).toMatchObject({
+      phase: "restoring",
+      outcome: "cancelled",
+      active: false,
+    });
+    expect(shouldDispatchNavigation(state.session!)).toBe(false);
   });
 
   it("keeps close deferred if a retained target detaches before readiness", () => {
@@ -563,6 +747,13 @@ describe("native-stack shared transition state machine", () => {
     expect(canClearCompletedSession(completedClose, true)).toBe(false);
     expect(canClearCompletedSession(completedClose, false)).toBe(true);
     expect(canClearCompletedSession(session("close", true), false)).toBe(false);
+
+    const failedDispatchedClose = {
+      ...completedClose,
+      failure: { code: "navigation-error", message: "pop failed" },
+      navigation: "action",
+    } as SharedTransitionSession;
+    expect(canClearCompletedSession(failedDispatchedClose, true)).toBe(true);
   });
 
   it("only applies a deadline to the phase that scheduled it", () => {

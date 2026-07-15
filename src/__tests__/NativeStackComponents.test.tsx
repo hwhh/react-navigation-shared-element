@@ -49,10 +49,23 @@ function Fixture({
   const coordinator = React.useMemo<CoordinatorContextValue>(
     () => ({
       begin: () => false,
+      canBeginInteractive: () => false,
+      settleInteractive: () => false,
       deferUntilIdle: () => () => undefined,
+      invalidateReturnCapsule: () => undefined,
+      registerDismissGesture: () => undefined,
       registerScene: (...args) => registry.registerScene(...args),
       registerElement: (...args) => registry.registerElement(...args),
       progress: { value: 0 } as CoordinatorContextValue["progress"],
+      gestureProgress: {
+        value: 0,
+      } as CoordinatorContextValue["gestureProgress"],
+      gestureTranslationY: {
+        value: 0,
+      } as CoordinatorContextValue["gestureTranslationY"],
+      interactiveReady: {
+        value: 0,
+      } as CoordinatorContextValue["interactiveReady"],
       sceneRole: () => null,
       phase: "idle",
       direction: null,
@@ -177,6 +190,44 @@ describe("native-stack Activity registration", () => {
           <Fixture mode="visible" enabled />
         </RegistryContext.Provider>
       );
+    });
+    expect(registry.snapshot("expenses")).toMatchObject({
+      ancestor: sceneNode,
+      elements: new Map([["expense:1", elementNode]]),
+    });
+  });
+
+  it("keeps ref-null as temporary unavailability until native republishes", () => {
+    const [sceneHost, elementHost] = tree.root.findAllByType(
+      "PrimitiveSharedElement" as never
+    );
+    act(() => {
+      sceneHost.props.onNode(sceneNode);
+      elementHost.props.onNode(elementNode);
+    });
+
+    act(() => {
+      sceneHost.props.onNode(null);
+      elementHost.props.onNode(null);
+      tree.update(
+        <RegistryContext.Provider value={registry}>
+          <Fixture mode="hidden" />
+        </RegistryContext.Provider>
+      );
+    });
+    expect(registry.snapshot("expenses")).toBeNull();
+
+    act(() => {
+      tree.update(
+        <RegistryContext.Provider value={registry}>
+          <Fixture mode="visible" />
+        </RegistryContext.Provider>
+      );
+    });
+    expect(registry.snapshot("expenses")).toBeNull();
+    act(() => {
+      sceneHost.props.onNode(sceneNode);
+      elementHost.props.onNode(elementNode);
     });
     expect(registry.snapshot("expenses")).toMatchObject({
       ancestor: sceneNode,

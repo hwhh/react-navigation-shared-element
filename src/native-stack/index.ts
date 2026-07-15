@@ -17,11 +17,14 @@ export type {
   SharedTransitionElementConfig,
   SharedTransitionFailure,
   SharedTransitionFailureCode,
+  SharedTransitionMotion,
   SharedTransitionPhase,
   SharedTransitionRequest,
 } from "./types";
 export {
+  useSharedTransitionDismiss,
   useSharedTransitionRemoval,
+  type SharedTransitionDismissOptions,
   type SharedTransitionRemovalDescriptor,
   type SharedTransitionRemovalHandle,
   type SharedTransitionRemovalPolicy,

@@ -12,6 +12,7 @@ import {
   useCoordinator,
   type SharedTransitionController,
 } from "./context";
+import { unitProgress } from "./motion";
 import type { RegistrationOwner } from "./registry";
 
 export type SharedTransitionSceneProps = React.PropsWithChildren<{
@@ -28,7 +29,7 @@ export function SharedTransitionScene({
   const role = sceneRole(routeKey);
   const motionStyle = useAnimatedStyle(() => {
     "worklet";
-    const position = Math.max(0, Math.min(1, progress.value));
+    const position = unitProgress(progress.value);
     if (role === "entering") return { opacity: position };
     if (role === "exiting") return { opacity: 1 - position };
     return { opacity: 1 };
@@ -113,10 +114,20 @@ export function SharedElement({
 }
 
 export function useSharedTransition(): SharedTransitionController {
-  const { begin, deferUntilIdle, phase, direction, failure } = useCoordinator();
+  const {
+    begin,
+    canBeginInteractive,
+    deferUntilIdle,
+    settleInteractive,
+    phase,
+    direction,
+    failure,
+  } = useCoordinator();
   return {
     begin,
+    canBeginInteractive,
     deferUntilIdle,
+    settleInteractive,
     phase,
     direction,
     failure,
