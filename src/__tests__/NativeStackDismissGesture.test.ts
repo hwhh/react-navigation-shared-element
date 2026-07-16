@@ -1,5 +1,6 @@
 import {
   dismissProgress,
+  dismissProgressFromBaseline,
   shouldCommitDismiss,
 } from "../native-stack/dismissGesture";
 
@@ -28,5 +29,11 @@ describe("interactive card dismissal policy", () => {
     expect(dismissProgress(Number.NaN, 800)).toBe(0);
     expect(dismissProgress(100, 0)).toBe(0);
     expect(dismissProgress(100, Number.POSITIVE_INFINITY)).toBe(0);
+  });
+
+  it("starts visible progress from the interactive-ready translation", () => {
+    expect(dismissProgressFromBaseline(320, 320, 800)).toBe(0);
+    expect(dismissProgressFromBaseline(360, 320, 800)).toBe(0.05);
+    expect(dismissProgressFromBaseline(280, 320, 800)).toBe(0);
   });
 });

@@ -1,3 +1,5 @@
+import type { SharedValue } from "react-native-reanimated";
+
 import { unitProgress } from "./progress";
 
 const DISMISS_PROGRESS_THRESHOLD = 0.35;
@@ -13,6 +15,34 @@ export function dismissProgress(translationY: number, distance: number) {
     return 0;
   }
   return unitProgress(translationY / distance);
+}
+
+export function dismissProgressFromBaseline(
+  translationY: number,
+  baselineTranslationY: number,
+  distance: number
+) {
+  "worklet";
+  if (!Number.isFinite(baselineTranslationY)) return 0;
+  return dismissProgress(
+    translationY - Math.max(0, baselineTranslationY),
+    distance
+  );
+}
+
+export function anchorInteractiveDismissProgress(
+  translationY: SharedValue<number>,
+  baselineTranslationY: SharedValue<number>,
+  progress: SharedValue<number>,
+  interactiveReady: SharedValue<number>
+) {
+  "worklet";
+  baselineTranslationY.value = Number.isFinite(translationY.value)
+    ? Math.max(0, translationY.value)
+    : 0;
+  progress.value = 0;
+  // Publish readiness last so an update can never observe the old baseline.
+  interactiveReady.value = 1;
 }
 
 export function shouldCommitDismiss(progress: number, velocityY: number) {

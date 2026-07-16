@@ -14,6 +14,7 @@ import {
   useReducedMotion,
   useSharedValue,
 } from "react-native-reanimated";
+import { scheduleOnUI } from "react-native-worklets";
 
 import {
   consumeReturnCapsule,
@@ -29,7 +30,12 @@ import {
   type CoordinatorContextValue,
   type SharedTransitionDismissRegistration,
 } from "./context";
-import { dismissProgress, shouldCommitDismiss } from "./dismissGesture";
+import {
+  anchorInteractiveDismissProgress,
+  dismissProgress,
+  dismissProgressFromBaseline,
+  shouldCommitDismiss,
+} from "./dismissGesture";
 import { IdleCallbackQueue } from "./idleQueue";
 import { createProgressAnimation, motionDurationUpperBound } from "./motion";
 import { immediateNavigationCallback, NavigationGate } from "./navigationGate";
@@ -272,6 +278,7 @@ export function SharedTransitionProvider({
   const progress = useSharedValue(0);
   const gestureProgress = useSharedValue(0);
   const gestureTranslationY = useSharedValue(0);
+  const gestureBaselineTranslationY = useSharedValue(0);
   const interactiveReady = useSharedValue(0);
   const gestureStartX = useSharedValue(0);
   const gestureStartY = useSharedValue(0);
@@ -393,6 +400,7 @@ export function SharedTransitionProvider({
           gestureProgress.value = 0;
           gestureTranslationY.value = 0;
         }
+        gestureBaselineTranslationY.value = 0;
         interactiveReady.value = 0;
         dispatch({
           type: "begin",
@@ -495,6 +503,7 @@ export function SharedTransitionProvider({
       progress.value = 0;
       gestureProgress.value = 0;
       gestureTranslationY.value = 0;
+      gestureBaselineTranslationY.value = 0;
       interactiveReady.value = 0;
       dispatch({ type: "begin", session });
       return true;
@@ -502,6 +511,7 @@ export function SharedTransitionProvider({
     [
       capsules,
       gestureProgress,
+      gestureBaselineTranslationY,
       gestureTranslationY,
       interactiveReady,
       invokeImmediate,
@@ -659,8 +669,16 @@ export function SharedTransitionProvider({
     motionStarted.current = sessionId;
     dispatch({ type: "start-motion", sessionId });
     if (session.interaction === "interactive") {
-      interactiveReady.value = 1;
-      progress.value = gestureProgress.value;
+      // Retained endpoints can rearm after the finger has already moved.
+      // Anchor on the UI thread so readiness begins at a continuous zero frame
+      // instead of applying the accumulated translation as a single jump.
+      scheduleOnUI(
+        anchorInteractiveDismissProgress,
+        gestureTranslationY,
+        gestureBaselineTranslationY,
+        progress,
+        interactiveReady
+      );
       return;
     }
     progress.value = createProgressAnimation({
@@ -679,7 +697,8 @@ export function SharedTransitionProvider({
     });
   }, [
     finishMotion,
-    gestureProgress,
+    gestureBaselineTranslationY,
+    gestureTranslationY,
     interactiveReady,
     invokeNavigation,
     progress,
@@ -815,6 +834,7 @@ export function SharedTransitionProvider({
           gestureStartY.value = touch.absoluteY;
           gestureProgress.value = 0;
           gestureTranslationY.value = 0;
+          gestureBaselineTranslationY.value = 0;
           gestureSettled.value = 0;
           gestureActivated.value = 0;
           gestureCommitIntent.value = -1;
@@ -849,7 +869,13 @@ export function SharedTransitionProvider({
           const next = dismissProgress(translation, gestureDistance.value);
           gestureTranslationY.value = translation;
           gestureProgress.value = next;
-          if (interactiveReady.value === 1) progress.value = next;
+          if (interactiveReady.value === 1) {
+            progress.value = dismissProgressFromBaseline(
+              translation,
+              gestureBaselineTranslationY.value,
+              gestureDistance.value
+            );
+          }
         })
         .onEnd((event) => {
           "worklet";
@@ -880,6 +906,7 @@ export function SharedTransitionProvider({
       dismissScrollOffset,
       gestureActivated,
       gestureAvailable,
+      gestureBaselineTranslationY,
       gestureCommitIntent,
       gestureDistance,
       gestureProgress,

@@ -44,6 +44,13 @@ jest.mock("react-native-reanimated", () => ({
   withTiming: jest.fn((value: number) => value),
 }));
 
+jest.mock("react-native-worklets", () => ({
+  scheduleOnUI: (
+    callback: (...args: unknown[]) => unknown,
+    ...args: unknown[]
+  ) => callback(...args),
+}));
+
 jest.mock("react-native-gesture-handler", () => {
   const pan: Record<string, unknown> = {};
   for (const method of [

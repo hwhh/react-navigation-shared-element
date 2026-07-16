@@ -19,6 +19,11 @@ import type { SharedElementIdentity } from "../native-stack/types";
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
+const mockPanHandlers: Record<
+  string,
+  ((...args: unknown[]) => unknown) | undefined
+> = {};
+
 jest.mock("react-native", () => ({
   AccessibilityInfo: {
     addEventListener: () => ({ remove: jest.fn() }),
@@ -61,6 +66,13 @@ jest.mock("react-native-reanimated", () => ({
   ),
 }));
 
+jest.mock("react-native-worklets", () => ({
+  scheduleOnUI: (
+    callback: (...args: unknown[]) => unknown,
+    ...args: unknown[]
+  ) => callback(...args),
+}));
+
 jest.mock("react-native-gesture-handler", () => {
   const pan: Record<string, unknown> = {};
   for (const method of [
@@ -72,7 +84,10 @@ jest.mock("react-native-gesture-handler", () => {
     "onEnd",
     "onFinalize",
   ]) {
-    pan[method] = jest.fn(() => pan);
+    pan[method] = jest.fn((callback: (...args: unknown[]) => unknown) => {
+      mockPanHandlers[method] = callback;
+      return pan;
+    });
   }
   return {
     Gesture: { Pan: jest.fn(() => pan) },
@@ -346,6 +361,91 @@ async function commitRetainedCardClose({
 }
 
 describe("retained interactive card lifecycle", () => {
+  it("anchors visible drag progress when retained endpoints become ready", async () => {
+    const open = jest.fn();
+    const close = jest.fn();
+    const listSceneOwner = {};
+    const listCardOwner = {};
+    const detailSceneOwner = {};
+    const detailCardOwner = {};
+    const dismissOwner = {};
+
+    let tree: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider reducedMotion="never">
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+    act(() => {
+      coordinator!.registerScene("list", listSceneOwner, listScene);
+      coordinator!.registerElement("list", "card", listCardOwner, listCard);
+    });
+    const { backdropId, cardId } = await completeCardOpen({
+      tree,
+      fromRoute: "list",
+      toRoute: "detail",
+      sourceCard: listCard,
+      destinationScene: detailScene,
+      destinationCard: detailCard,
+      destinationSceneOwner: detailSceneOwner,
+      destinationCardOwner: detailCardOwner,
+      action: open,
+    });
+
+    const closeRequest = {
+      direction: "close" as const,
+      interaction: "interactive" as const,
+      fromRoute: "detail",
+      toRoute: "list",
+      elements: ["card"],
+      action: close,
+    };
+    act(() => {
+      coordinator!.registerDismissGesture(dismissOwner, {
+        request: closeRequest,
+        distance: 800,
+      });
+    });
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      expect(coordinator!.begin(closeRequest)).toBe(true);
+      mockPanHandlers.onUpdate?.({ translationY: 320 });
+    });
+    expect(coordinator!.gestureProgress.value).toBe(0.4);
+    expect(coordinator!.progress.value).toBe(0);
+    expect(coordinator!.interactiveReady.value).toBe(0);
+
+    for (const transitionId of [backdropId, cardId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "ready"
+      );
+    }
+    expect(coordinator!.phase).toBe("interacting");
+    expect(coordinator!.interactiveReady.value).toBe(1);
+    expect(coordinator!.progress.value).toBe(0);
+
+    act(() => {
+      mockPanHandlers.onUpdate?.({ translationY: 360 });
+    });
+    expect(coordinator!.gestureProgress.value).toBe(0.45);
+    expect(coordinator!.progress.value).toBeCloseTo(0.05);
+
+    act(() => {
+      mockPanHandlers.onEnd?.({ velocityY: 0 });
+    });
+    expect(close).toHaveBeenCalledTimes(1);
+
+    act(() => tree.unmount());
+  });
+
   it("keeps a dormant capsule across Activity ref and effect disconnects", async () => {
     const open = jest.fn();
     let tree: ReactTestRenderer;
