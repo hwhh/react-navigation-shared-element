@@ -5,6 +5,17 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 `4.0.0-rc.1` section are inherited from upstream
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element).
 
+## [4.0.0-rc.8] - 2026-07-16
+
+### Fixed
+
+- Interactive native-stack dismissal now starts its terminal spring or timing
+  animation on the UI thread at finger-up. A busy JavaScript runtime can no
+  longer pause the card before it restores or commits.
+- A release that reaches the UI runtime before React publishes the interactive
+  session keeps its terminal progress. Late activation cannot overwrite that
+  clock with the final drag sample, eliminating restore snaps.
+
 ## [4.0.0-rc.7] - 2026-07-16
 
 ### Changed

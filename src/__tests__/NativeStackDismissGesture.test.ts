@@ -5,6 +5,14 @@ import {
   shouldCommitDismiss,
 } from "../native-stack/dismissGesture";
 
+jest.mock("react-native-reanimated", () => ({
+  cancelAnimation: jest.fn(),
+  Easing: { bezier: jest.fn(() => "curve") },
+  runOnJS: (callback: (...args: unknown[]) => unknown) => callback,
+  withSpring: jest.fn((value: number) => value),
+  withTiming: jest.fn((value: number) => value),
+}));
+
 describe("interactive card dismissal policy", () => {
   it.each([
     [-20, 800, 0],
@@ -43,11 +51,41 @@ describe("interactive card dismissal policy", () => {
     const baseline = { value: 320 };
     const progress = { value: 0 };
     const ready = { value: 0 };
+    const settled = { value: 0 };
 
-    activatePrearmedDismissProgress(gestureProgress, baseline, progress, ready);
+    activatePrearmedDismissProgress(
+      gestureProgress,
+      baseline,
+      progress,
+      ready,
+      settled
+    );
 
     expect(baseline.value).toBe(0);
     expect(progress.value).toBe(0.4);
     expect(ready.value).toBe(1);
   });
+
+  it.each([0, 1])(
+    "does not overwrite terminal progress %p when activation reaches UI late",
+    (terminalProgress) => {
+      const gestureProgress = { value: 0.4 };
+      const baseline = { value: 320 };
+      const progress = { value: terminalProgress };
+      const ready = { value: 0 };
+      const settled = { value: 1 };
+
+      activatePrearmedDismissProgress(
+        gestureProgress,
+        baseline,
+        progress,
+        ready,
+        settled
+      );
+
+      expect(baseline.value).toBe(0);
+      expect(progress.value).toBe(terminalProgress);
+      expect(ready.value).toBe(0);
+    }
+  );
 });

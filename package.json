@@ -1,6 +1,6 @@
 {
   "name": "@hwhh/react-navigation-shared-element",
-  "version": "4.0.0-rc.7",
+  "version": "4.0.0-rc.8",
   "description": "Fabric shared-element coordinator for native-stack with a legacy React Navigation JS-stack adapter",
   "main": "build/index.js",
   "types": "build/index.d.ts",

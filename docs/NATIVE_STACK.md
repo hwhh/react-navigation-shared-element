@@ -425,6 +425,9 @@ and tests.
 `motion="timing"` is the compatibility default. `motion="spring"` selects a duration-based, overshoot-clamped spring
 for the whole session: route composition and every shared element still consume the same scalar clock. The provider
 snapshots this policy at `begin`, so a prop update cannot mix timing and spring motion during one transition.
+For the package-owned dismiss gesture, finger-up transfers that same clock
+directly into its terminal animation on the UI runtime. JavaScript records the
+commit or cancellation but cannot delay the visible settle.
 
 While a session owns the provider, its navigation subtree is hidden from
 accessibility traversal. Automatic motion and the post-release interactive

@@ -28,10 +28,18 @@ let mockAnimatedReactionHandler:
   | undefined;
 let mockDeferUIWork = false;
 let mockPendingUIWork: (() => void)[] = [];
+let mockDeferJSWork = false;
+let mockPendingJSWork: (() => void)[] = [];
 
 function flushMockUIWork() {
   const pending = mockPendingUIWork;
   mockPendingUIWork = [];
+  for (const work of pending) work();
+}
+
+function flushMockJSWork() {
+  const pending = mockPendingJSWork;
+  mockPendingJSWork = [];
   for (const work of pending) work();
 }
 
@@ -55,7 +63,16 @@ jest.mock("react-native-reanimated", () => ({
     Never: "never",
     System: "system",
   },
-  runOnJS: (callback: (...args: unknown[]) => unknown) => callback,
+  runOnJS:
+    (callback: (...args: unknown[]) => unknown) =>
+    (...args: unknown[]) => {
+      const work = () => callback(...args);
+      if (mockDeferJSWork) {
+        mockPendingJSWork.push(work);
+        return;
+      }
+      return work();
+    },
   useDerivedValue: (factory: () => unknown) => ({
     get value() {
       return factory();
@@ -405,6 +422,59 @@ async function completeCardOpen({
   return { backdropId, cardId, dismissOwner };
 }
 
+async function createPrearmedGestureFixture(close = jest.fn()) {
+  const listSceneOwner = {};
+  const listCardOwner = {};
+  const detailSceneOwner = {};
+  const detailCardOwner = {};
+  let tree: ReactTestRenderer;
+
+  act(() => {
+    tree = create(
+      <SharedTransitionProvider reducedMotion="never">
+        <Probe />
+      </SharedTransitionProvider>
+    );
+  });
+  publishProviderRoots(tree.root);
+  act(() => {
+    coordinator!.registerScene("list", listSceneOwner, listScene);
+    coordinator!.registerElement("list", "card", listCardOwner, listCard);
+  });
+  const { backdropId, cardId, dismissOwner } = await completeCardOpen({
+    tree,
+    fromRoute: "list",
+    toRoute: "detail",
+    sourceCard: listCard,
+    destinationScene: detailScene,
+    destinationCard: detailCard,
+    destinationSceneOwner: detailSceneOwner,
+    destinationCardOwner: detailCardOwner,
+    action: jest.fn(),
+  });
+  const closeRequest = {
+    direction: "close" as const,
+    interaction: "interactive" as const,
+    fromRoute: "detail",
+    toRoute: "list",
+    elements: ["card"],
+    action: close,
+  };
+  act(() => {
+    coordinator!.registerDismissGesture(dismissOwner, {
+      request: closeRequest,
+      distance: 800,
+    });
+  });
+
+  return {
+    close,
+    closeRequest,
+    transitionIds: [backdropId, cardId] as const,
+    tree,
+  };
+}
+
 async function commitRetainedCardClose({
   tree,
   fromRoute,
@@ -451,6 +521,8 @@ async function commitRetainedCardClose({
 
 describe("retained interactive card lifecycle", () => {
   afterEach(() => {
+    mockDeferJSWork = false;
+    flushMockJSWork();
     mockDeferUIWork = false;
     flushMockUIWork();
     jest.useRealTimers();
@@ -598,6 +670,133 @@ describe("retained interactive card lifecycle", () => {
       mockPanHandlers.onEnd?.({ velocityY: 0 });
     });
     expect(close).toHaveBeenCalledTimes(1);
+
+    act(() => tree.unmount());
+  });
+
+  it.each([
+    ["commits", 320, 1, "committing-navigation"],
+    ["cancels", 160, 0, "restoring"],
+  ] as const)(
+    "%s on the UI runtime while JavaScript settlement callbacks are blocked",
+    async (_label, translationY, target, expectedPhase) => {
+      const { close, tree } = await createPrearmedGestureFixture();
+
+      act(() => {
+        mockPanHandlers.onTouchesDown?.({
+          allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+        });
+        mockPanHandlers.onTouchesMove?.(
+          {
+            allTouches: [{ absoluteX: 100, absoluteY: 100 + translationY }],
+          },
+          { activate: jest.fn(), fail: jest.fn() }
+        );
+      });
+      expect(coordinator!.phase).toBe("interacting");
+      expect(coordinator!.progress.value).toBe(translationY / 800);
+
+      mockDeferJSWork = true;
+      act(() => {
+        mockPanHandlers.onEnd?.({ velocityY: 0 });
+      });
+
+      expect(coordinator!.progress.value).toBe(target);
+      expect(coordinator!.interactiveReady.value).toBe(0);
+      expect(coordinator!.phase).toBe("interacting");
+      expect(close).not.toHaveBeenCalled();
+      expect(mockPendingJSWork.length).toBeGreaterThan(0);
+
+      act(() => {
+        mockPanHandlers.onUpdate?.({ translationY: translationY + 80 });
+      });
+      expect(coordinator!.progress.value).toBe(target);
+
+      act(() => {
+        mockDeferJSWork = false;
+        flushMockJSWork();
+      });
+      expect(coordinator!.phase).toBe(expectedPhase);
+      expect(close).toHaveBeenCalledTimes(target);
+      expect(coordinator!.progress.value).toBe(target);
+
+      act(() => tree.unmount());
+    }
+  );
+
+  it("keeps finger-up progress authoritative when begin is still queued", async () => {
+    const { close, tree } = await createPrearmedGestureFixture();
+
+    mockDeferJSWork = true;
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 420 }] },
+        { activate: jest.fn(), fail: jest.fn() }
+      );
+      mockPanHandlers.onEnd?.({ velocityY: 0 });
+    });
+    expect(coordinator!.phase).toBe("idle");
+    expect(coordinator!.progress.value).toBe(1);
+    expect(close).not.toHaveBeenCalled();
+
+    act(() => {
+      mockDeferJSWork = false;
+      flushMockJSWork();
+    });
+    expect(coordinator!.progress.value).toBe(1);
+    expect(coordinator!.interactiveReady.value).toBe(0);
+    expect(coordinator!.phase).toBe("committing-navigation");
+    expect(close).toHaveBeenCalledTimes(1);
+
+    act(() => tree.unmount());
+  });
+
+  it("does not leak the package gesture terminal guard into public interactive callers", async () => {
+    const { closeRequest, transitionIds, tree } =
+      await createPrearmedGestureFixture();
+
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 260 }] },
+        { activate: jest.fn(), fail: jest.fn() }
+      );
+      mockPanHandlers.onEnd?.({ velocityY: 0 });
+    });
+    expect(coordinator!.phase).toBe("restoring");
+    for (const transitionId of transitionIds) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("idle");
+
+    act(() => {
+      expect(coordinator!.begin(closeRequest)).toBe(true);
+    });
+    expect(coordinator!.phase).toBe("interacting");
+    expect(coordinator!.interactiveReady.value).toBe(1);
+
+    act(() => {
+      expect(coordinator!.settleInteractive(false)).toBe(true);
+    });
+    for (const transitionId of transitionIds) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("idle");
 
     act(() => tree.unmount());
   });

@@ -1,6 +1,13 @@
-import type { SharedValue } from "react-native-reanimated";
+import {
+  cancelAnimation,
+  runOnJS,
+  type ReduceMotion,
+  type SharedValue,
+} from "react-native-reanimated";
 
+import { createProgressAnimation } from "./motion";
 import { unitProgress } from "./progress";
+import type { SharedTransitionMotion } from "./types";
 
 const DISMISS_PROGRESS_THRESHOLD = 0.35;
 const DISMISS_VELOCITY_THRESHOLD = 850;
@@ -54,13 +61,63 @@ export function activatePrearmedDismissProgress(
   gestureProgress: SharedValue<number>,
   baselineTranslationY: SharedValue<number>,
   progress: SharedValue<number>,
-  interactiveReady: SharedValue<number>
+  interactiveReady: SharedValue<number>,
+  gestureSettled: SharedValue<number>
 ) {
   "worklet";
   baselineTranslationY.value = 0;
+  if (gestureSettled.value !== 0) {
+    // A delayed begin must not replace an already-running finger-up settle
+    // with the last drag sample.
+    interactiveReady.value = 0;
+    return;
+  }
   progress.value = unitProgress(gestureProgress.value);
   // Publish readiness last so updates cannot observe an old progress value.
   interactiveReady.value = 1;
+}
+
+/**
+ * Transfers the gesture clock into its terminal animation without crossing the
+ * JS runtime. The JS callback advances coordinator ownership only after native
+ * progress has already started settling.
+ */
+export function settleInteractiveDismissProgress(
+  gestureProgress: SharedValue<number>,
+  progress: SharedValue<number>,
+  interactiveReady: SharedValue<number>,
+  commit: boolean,
+  velocity: number,
+  motion: SharedTransitionMotion,
+  duration: number,
+  reduceMotion: ReduceMotion,
+  onComplete: (commit: boolean) => void
+) {
+  "worklet";
+  const current = unitProgress(
+    interactiveReady.value === 1 ? progress.value : gestureProgress.value
+  );
+  interactiveReady.value = 0;
+  cancelAnimation(progress);
+  progress.value = current;
+  const remaining = commit ? 1 - current : current;
+  const settleDuration = Math.max(
+    120,
+    Math.round(
+      (Number.isFinite(duration) ? Math.max(0, duration) : 0) * remaining
+    )
+  );
+  progress.value = createProgressAnimation({
+    motion,
+    duration: settleDuration,
+    target: commit ? 1 : 0,
+    velocity,
+    reduceMotion,
+    onComplete: (finished) => {
+      "worklet";
+      if (finished) runOnJS(onComplete)(commit);
+    },
+  });
 }
 
 export function shouldCommitDismiss(progress: number, velocityY: number) {

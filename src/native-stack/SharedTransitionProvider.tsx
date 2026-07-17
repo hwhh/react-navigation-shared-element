@@ -38,6 +38,7 @@ import {
   anchorInteractiveDismissProgress,
   dismissProgress,
   dismissProgressFromBaseline,
+  settleInteractiveDismissProgress,
   shouldCommitDismiss,
 } from "./dismissGesture";
 import { IdleCallbackQueue } from "./idleQueue";
@@ -106,6 +107,15 @@ type SessionCallbacks = {
   sessionId: number;
   navigation: NavigationGate;
   failureReported: boolean;
+};
+
+type PendingInteractiveSettlement = {
+  commit: boolean;
+  velocity: number;
+  sessionId: number | null;
+  uiStarted: boolean;
+  startReceived: boolean;
+  completed: boolean;
 };
 
 function resetProgressForIdle(
@@ -231,6 +241,14 @@ function useSystemReducedMotion(mode: ReducedMotionMode) {
   return mode === "always" || (mode === "system" && systemValue);
 }
 
+function reanimatedReduceMotion(mode: ReducedMotionMode) {
+  return mode === "always"
+    ? ReduceMotion.Always
+    : mode === "never"
+    ? ReduceMotion.Never
+    : ReduceMotion.System;
+}
+
 function timeoutFailure(
   session: Pick<SharedTransitionSession, "id" | "navigation" | "phase">
 ): SharedTransitionFailure {
@@ -336,10 +354,8 @@ export function SharedTransitionProvider({
   const pendingPrearmRequest = React.useRef<SharedTransitionRequest | null>(
     null
   );
-  const pendingInteractiveCommit = React.useRef<{
-    commit: boolean;
-    velocity: number;
-  } | null>(null);
+  const pendingInteractiveSettlement =
+    React.useRef<PendingInteractiveSettlement | null>(null);
   const rootAncestor = React.useRef<SharedElementNode | null>(null);
   const rootSnapshot = React.useRef<SharedElementNode | null>(null);
   const [idleCallbacks] = React.useState(() => new IdleCallbackQueue());
@@ -356,6 +372,11 @@ export function SharedTransitionProvider({
   const gestureAvailable = useSharedValue(0);
   const gestureCaptureReady = useSharedValue(0);
   const gestureDistance = useSharedValue(1);
+  const gestureSettleDuration = useSharedValue(520);
+  const gestureSettleMotion = useSharedValue<SharedTransitionMotion>(motion);
+  const gestureSettleReduceMotion = useSharedValue(
+    reanimatedReduceMotion(reducedMotion)
+  );
   const gestureCommitIntent = useSharedValue(-1);
   const gestureReleaseVelocity = useSharedValue(0);
   const reverseProgress = useDerivedValue(() => {
@@ -407,7 +428,7 @@ export function SharedTransitionProvider({
   );
 
   const begin = React.useCallback(
-    (request: SharedTransitionRequest) => {
+    (request: SharedTransitionRequest, preserveGestureSettlement = false) => {
       if (prearmSessionRef.current) {
         // Idle capture maintenance is invisible and must never eat a valid
         // navigation tap. Own and coalesce one request, then replay it from the
@@ -476,11 +497,15 @@ export function SharedTransitionProvider({
           failureReported: false,
         };
         returningCapsule.current = capsule;
-        pendingInteractiveCommit.current = null;
+        pendingInteractiveSettlement.current = null;
         motionStarted.current = null;
         if (request.interaction !== "interactive") {
           gestureProgress.value = 0;
           gestureTranslationY.value = 0;
+        } else if (!preserveGestureSettlement) {
+          // Public/custom interactive callers are not inside the package-owned
+          // pan and must not inherit its last terminal guard.
+          gestureSettled.value = 0;
         }
         gestureBaselineTranslationY.value = 0;
         if (request.interaction === "interactive" && capsule.captureReady) {
@@ -489,7 +514,8 @@ export function SharedTransitionProvider({
             gestureProgress,
             gestureBaselineTranslationY,
             progress,
-            interactiveReady
+            interactiveReady,
+            gestureSettled
           );
         } else {
           interactiveReady.value = 0;
@@ -584,7 +610,7 @@ export function SharedTransitionProvider({
       locked.current = true;
       setIdleBoundary("busy");
       returningCapsule.current = null;
-      pendingInteractiveCommit.current = null;
+      pendingInteractiveSettlement.current = null;
       callbacks.current = {
         sessionId: id,
         navigation: new NavigationGate(
@@ -605,6 +631,7 @@ export function SharedTransitionProvider({
       capsules,
       gestureProgress,
       gestureBaselineTranslationY,
+      gestureSettled,
       gestureTranslationY,
       interactiveReady,
       invokeImmediate,
@@ -983,10 +1010,6 @@ export function SharedTransitionProvider({
     dispatch({ type: "finish-motion", sessionId });
   }, []);
 
-  const cancelMotion = React.useCallback((sessionId: number) => {
-    dispatch({ type: "cancel-motion", sessionId });
-  }, []);
-
   React.useLayoutEffect(() => {
     if (!session) return;
     if (session.phase === "source-ready") {
@@ -1024,12 +1047,7 @@ export function SharedTransitionProvider({
     progress.value = createProgressAnimation({
       motion: sessionMotion,
       duration,
-      reduceMotion:
-        reducedMotion === "always"
-          ? ReduceMotion.Always
-          : reducedMotion === "never"
-          ? ReduceMotion.Never
-          : ReduceMotion.System,
+      reduceMotion: reanimatedReduceMotion(reducedMotion),
       onComplete: (finished) => {
         "worklet";
         if (finished) runOnJS(finishMotion)(sessionId);
@@ -1046,6 +1064,149 @@ export function SharedTransitionProvider({
     session,
   ]);
 
+  const finishRecordedInteractiveSettlement = React.useCallback(() => {
+    const pending = pendingInteractiveSettlement.current;
+    const currentSession = sessionRef.current;
+    if (!pending?.startReceived || !pending.completed || !currentSession) {
+      return;
+    }
+    if (
+      currentSession.interaction !== "interactive" ||
+      (pending.sessionId != null && pending.sessionId !== currentSession.id)
+    ) {
+      pendingInteractiveSettlement.current = null;
+      return;
+    }
+    if (
+      currentSession.phase === "rearming" ||
+      currentSession.phase === "ready" ||
+      currentSession.phase === "interacting"
+    ) {
+      return;
+    }
+    if (currentSession.phase !== "animating") {
+      pendingInteractiveSettlement.current = null;
+      return;
+    }
+    pendingInteractiveSettlement.current = null;
+    dispatch({
+      type: pending.commit ? "finish-motion" : "cancel-motion",
+      sessionId: currentSession.id,
+    });
+  }, []);
+
+  const completeInteractiveSettlement = React.useCallback(
+    (commit: boolean) => {
+      const previous = pendingInteractiveSettlement.current;
+      if (previous && previous.commit !== commit) return;
+      pendingInteractiveSettlement.current = previous
+        ? { ...previous, uiStarted: true, completed: true }
+        : {
+            commit,
+            velocity: 0,
+            sessionId: null,
+            uiStarted: true,
+            startReceived: false,
+            completed: true,
+          };
+      finishRecordedInteractiveSettlement();
+    },
+    [finishRecordedInteractiveSettlement]
+  );
+
+  const startInteractiveSettlementAnimation = React.useCallback(
+    (
+      currentSession: SharedTransitionSession,
+      pending: PendingInteractiveSettlement
+    ) => {
+      scheduleOnUI(
+        settleInteractiveDismissProgress,
+        gestureProgress,
+        progress,
+        interactiveReady,
+        pending.commit,
+        pending.velocity,
+        currentSession.motion,
+        currentSession.duration,
+        reanimatedReduceMotion(reducedMotion),
+        completeInteractiveSettlement
+      );
+    },
+    [
+      completeInteractiveSettlement,
+      gestureProgress,
+      interactiveReady,
+      progress,
+      reducedMotion,
+    ]
+  );
+
+  const advanceInteractiveSettlement = React.useCallback(() => {
+    let pending = pendingInteractiveSettlement.current;
+    const currentSession = sessionRef.current;
+    if (!pending || !currentSession) return;
+    if (
+      currentSession.interaction !== "interactive" ||
+      (pending.sessionId != null && pending.sessionId !== currentSession.id)
+    ) {
+      pendingInteractiveSettlement.current = null;
+      return;
+    }
+    if (pending.sessionId == null) {
+      pending = { ...pending, sessionId: currentSession.id };
+      pendingInteractiveSettlement.current = pending;
+    }
+    if (!pending.startReceived) return;
+    if (
+      currentSession.phase === "rearming" ||
+      currentSession.phase === "ready"
+    ) {
+      return;
+    }
+    if (
+      currentSession.phase !== "interacting" &&
+      currentSession.phase !== "animating"
+    ) {
+      pendingInteractiveSettlement.current = null;
+      return;
+    }
+    if (currentSession.phase === "interacting") {
+      dispatch({
+        type: "settle-interaction",
+        sessionId: currentSession.id,
+      });
+      // Let the reducer publish sole ownership of the terminal clock before
+      // scheduling a public settle or consuming an immediate UI completion.
+      return;
+    }
+    if (!pending.uiStarted) {
+      pending = { ...pending, uiStarted: true };
+      pendingInteractiveSettlement.current = pending;
+      startInteractiveSettlementAnimation(currentSession, pending);
+    }
+    finishRecordedInteractiveSettlement();
+  }, [
+    finishRecordedInteractiveSettlement,
+    startInteractiveSettlementAnimation,
+  ]);
+
+  const registerInteractiveSettlement = React.useCallback(
+    (commit: boolean, velocity: number, uiStarted: boolean) => {
+      const previous = pendingInteractiveSettlement.current;
+      const sameSettlement = previous != null && previous.commit === commit;
+      pendingInteractiveSettlement.current = {
+        commit,
+        velocity,
+        sessionId: sameSettlement ? previous.sessionId : null,
+        uiStarted: uiStarted || (sameSettlement ? previous.uiStarted : false),
+        startReceived: true,
+        completed: sameSettlement ? previous.completed : false,
+      };
+      advanceInteractiveSettlement();
+    },
+    [advanceInteractiveSettlement]
+  );
+
   const settleInteractive = React.useCallback(
     (commit: boolean, velocity = 0) => {
       const currentSession = sessionRef.current;
@@ -1058,63 +1219,27 @@ export function SharedTransitionProvider({
       ) {
         return false;
       }
-      if (currentSession.phase !== "interacting") {
-        pendingInteractiveCommit.current = { commit, velocity };
-        return true;
-      }
-      pendingInteractiveCommit.current = null;
-      const sessionId = currentSession.id;
-      dispatch({ type: "settle-interaction", sessionId });
-      interactiveReady.value = 0;
-      cancelAnimation(progress);
-      const remaining = commit ? 1 - progress.value : progress.value;
-      const duration = Math.max(
-        120,
-        Math.round(currentSession.duration * remaining)
-      );
-      progress.value = createProgressAnimation({
-        motion: currentSession.motion,
-        duration,
-        target: commit ? 1 : 0,
-        velocity,
-        reduceMotion:
-          reducedMotion === "always"
-            ? ReduceMotion.Always
-            : reducedMotion === "never"
-            ? ReduceMotion.Never
-            : ReduceMotion.System,
-        onComplete: (finished) => {
-          "worklet";
-          if (!finished) return;
-          if (commit) runOnJS(finishMotion)(sessionId);
-          else runOnJS(cancelMotion)(sessionId);
-        },
-      });
+      registerInteractiveSettlement(commit, velocity, false);
       return true;
     },
-    [cancelMotion, finishMotion, interactiveReady, progress, reducedMotion]
+    [registerInteractiveSettlement]
   );
 
   React.useEffect(() => {
-    if (
-      session?.phase !== "interacting" ||
-      session.interaction !== "interactive" ||
-      pendingInteractiveCommit.current == null
-    ) {
-      return;
-    }
-    const pending = pendingInteractiveCommit.current;
-    settleInteractive(pending.commit, pending.velocity);
-  }, [session?.interaction, session?.phase, settleInteractive]);
+    advanceInteractiveSettlement();
+  }, [
+    advanceInteractiveSettlement,
+    session?.id,
+    session?.interaction,
+    session?.phase,
+  ]);
 
   // The gesture object must not be replaced after activation. Keep its JS
   // bridge callbacks stable and read the current coordinator values via refs.
   const beginRef = React.useRef(begin);
   const canBeginInteractiveRef = React.useRef(canBeginInteractive);
-  const settleInteractiveRef = React.useRef(settleInteractive);
   beginRef.current = begin;
   canBeginInteractiveRef.current = canBeginInteractive;
-  settleInteractiveRef.current = settleInteractive;
 
   const beginRegisteredDismiss = React.useCallback(() => {
     const registration = dismissRegistrationRef.current?.value;
@@ -1124,25 +1249,29 @@ export function SharedTransitionProvider({
     ) {
       return;
     }
-    gestureSettled.value = 0;
-    if (!beginRef.current(registration.request)) return;
+    if (!beginRef.current(registration.request, true)) return;
 
     // onEnd may reach the JS queue before React commits the new session. The
     // UI-thread intent is authoritative, so preserve it for the first
     // `interacting` render rather than leaving an orphaned drag session.
     if (gestureCommitIntent.value >= 0) {
-      pendingInteractiveCommit.current = {
-        commit: gestureCommitIntent.value === 1,
-        velocity: gestureReleaseVelocity.value,
-      };
+      registerInteractiveSettlement(
+        gestureCommitIntent.value === 1,
+        gestureReleaseVelocity.value,
+        true
+      );
     }
-  }, [gestureCommitIntent, gestureReleaseVelocity, gestureSettled]);
+  }, [
+    gestureCommitIntent,
+    gestureReleaseVelocity,
+    registerInteractiveSettlement,
+  ]);
 
   const settleRegisteredDismiss = React.useCallback(
     (commit: boolean, velocity: number) => {
-      settleInteractiveRef.current(commit, velocity);
+      registerInteractiveSettlement(commit, velocity, true);
     },
-    []
+    [registerInteractiveSettlement]
   );
 
   const invalidateRegisteredDismissCapture = React.useCallback(() => {
@@ -1150,22 +1279,64 @@ export function SharedTransitionProvider({
     if (registration) invalidateReturnCapture(registration.request);
   }, [invalidateReturnCapture]);
 
-  const dismissGestureEnabled =
-    (dismissRegistration != null &&
-      canBeginInteractive(dismissRegistration.value.request)) ||
-    session?.interaction === "interactive";
+  const dismissTransitionDuration = React.useMemo(() => {
+    if (!dismissRegistration) return null;
+    try {
+      const elements = normalizeTransitionElements(
+        dismissRegistration.value.request.elements
+      );
+      const duration = transitionDuration(
+        dismissRegistration.value.request,
+        elements
+      );
+      return duration > 0 ? duration : null;
+    } catch {
+      return null;
+    }
+  }, [dismissRegistration]);
   const dismissDistance = dismissRegistration?.value.distance ?? 1;
+  const validDismissDistance =
+    Number.isFinite(dismissDistance) && dismissDistance > 0;
+  const activeInteractiveSession =
+    session?.interaction === "interactive" &&
+    (session.phase === "rearming" ||
+      session.phase === "ready" ||
+      session.phase === "interacting");
+  const dismissGestureEnabled =
+    dismissRegistration != null &&
+    dismissTransitionDuration != null &&
+    validDismissDistance &&
+    canBeginInteractive(dismissRegistration.value.request);
   const dismissScrollOffset = dismissRegistration?.value.scrollOffset;
   React.useLayoutEffect(() => {
+    gestureSettleDuration.value =
+      activeInteractiveSession && session
+        ? session.duration
+        : dismissTransitionDuration ?? 520;
+    gestureSettleMotion.value =
+      activeInteractiveSession && session ? session.motion : motion;
+    gestureSettleReduceMotion.value = reanimatedReduceMotion(reducedMotion);
+    if (validDismissDistance) {
+      gestureDistance.value = dismissDistance;
+    }
+    // Publish availability after every scalar the UI worklet snapshots.
     gestureAvailable.value = dismissGestureEnabled ? 1 : 0;
     gestureCaptureReady.value = dismissGestureEnabled ? 1 : 0;
-    gestureDistance.value = dismissDistance;
   }, [
+    activeInteractiveSession,
     dismissDistance,
     dismissGestureEnabled,
+    dismissTransitionDuration,
     gestureAvailable,
     gestureCaptureReady,
     gestureDistance,
+    gestureSettleDuration,
+    gestureSettleMotion,
+    gestureSettleReduceMotion,
+    motion,
+    reducedMotion,
+    session,
+    validDismissDistance,
   ]);
   useAnimatedReaction(
     () => dismissScrollOffset?.value ?? 0,
@@ -1254,9 +1425,22 @@ export function SharedTransitionProvider({
           const velocity = Number.isFinite(event.velocityY)
             ? event.velocityY / gestureDistance.value
             : 0;
+          gestureAvailable.value = 0;
+          gestureCaptureReady.value = 0;
           gestureCommitIntent.value = commit ? 1 : 0;
           gestureReleaseVelocity.value = velocity;
           runOnJS(settleRegisteredDismiss)(commit, velocity);
+          settleInteractiveDismissProgress(
+            gestureProgress,
+            progress,
+            interactiveReady,
+            commit,
+            velocity,
+            gestureSettleMotion.value,
+            gestureSettleDuration.value,
+            gestureSettleReduceMotion.value,
+            completeInteractiveSettlement
+          );
         })
         .onFinalize(() => {
           "worklet";
@@ -1264,12 +1448,26 @@ export function SharedTransitionProvider({
             return;
           }
           gestureSettled.value = 1;
+          gestureAvailable.value = 0;
+          gestureCaptureReady.value = 0;
           gestureCommitIntent.value = 0;
           gestureReleaseVelocity.value = 0;
           runOnJS(settleRegisteredDismiss)(false, 0);
+          settleInteractiveDismissProgress(
+            gestureProgress,
+            progress,
+            interactiveReady,
+            false,
+            0,
+            gestureSettleMotion.value,
+            gestureSettleDuration.value,
+            gestureSettleReduceMotion.value,
+            completeInteractiveSettlement
+          );
         }),
     [
       beginRegisteredDismiss,
+      completeInteractiveSettlement,
       dismissScrollOffset,
       gestureActivated,
       gestureAvailable,
@@ -1279,6 +1477,9 @@ export function SharedTransitionProvider({
       gestureDistance,
       gestureProgress,
       gestureReleaseVelocity,
+      gestureSettleDuration,
+      gestureSettleMotion,
+      gestureSettleReduceMotion,
       gestureSettled,
       gestureStartX,
       gestureStartY,
@@ -1462,7 +1663,7 @@ export function SharedTransitionProvider({
       const current = callbacks.current;
       if (current?.sessionId === sessionId) callbacks.current = null;
       motionStarted.current = null;
-      pendingInteractiveCommit.current = null;
+      pendingInteractiveSettlement.current = null;
 
       // UI has already parked the shared clock and disabled interactive writes.
       // Release the acceptance lock at the same boundary as the public phase.
