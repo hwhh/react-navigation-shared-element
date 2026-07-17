@@ -1,5 +1,7 @@
 import {
+  retainedCaptureIsStaged,
   sourceCaptureStage,
+  surfaceCaptureNeedsForegroundBarrier,
   type SessionElement,
   type SharedTransitionSession,
 } from "./stateMachine";
@@ -34,7 +36,8 @@ function stageDestinationCaptures(
   return elements.map((element) =>
     element.kind === "element" &&
     element.config.layer === "surface" &&
-    element.end
+    element.end &&
+    surfaceCaptureNeedsForegroundBarrier(element, "end")
       ? { ...element, end: null }
       : element
   );
@@ -50,12 +53,9 @@ export function isTransitionElementCaptureActive(
   element: SessionElement
 ) {
   if (!session?.active) return false;
-  return !(
-    session.retained &&
-    element.kind === "element" &&
-    element.config.layer === "surface" &&
-    !foregroundDestinationSettled(session)
-  );
+  // The state machine owns the monotonic foreground → surface → backdrop
+  // barrier so rendering and lifecycle validation cannot disagree.
+  return !retainedCaptureIsStaged(session, element);
 }
 
 /**
@@ -74,7 +74,11 @@ export function selectTransitionElementsForRender(
     const sources = elements.filter((element) => element.kind === "element");
     selected =
       sourceCaptureStage(elements) === "foreground"
-        ? sources.filter((element) => element.config.layer !== "surface")
+        ? sources.filter(
+            (element) =>
+              element.config.layer !== "surface" ||
+              !surfaceCaptureNeedsForegroundBarrier(element, "start")
+          )
         : sources;
   }
 

@@ -1,4 +1,5 @@
 import {
+  activatePrearmedDismissProgress,
   dismissProgress,
   dismissProgressFromBaseline,
   shouldCommitDismiss,
@@ -35,5 +36,18 @@ describe("interactive card dismissal policy", () => {
     expect(dismissProgressFromBaseline(320, 320, 800)).toBe(0);
     expect(dismissProgressFromBaseline(360, 320, 800)).toBe(0.05);
     expect(dismissProgressFromBaseline(280, 320, 800)).toBe(0);
+  });
+
+  it("publishes the full accumulated drag for an idle-prearmed capture", () => {
+    const gestureProgress = { value: 0.4 };
+    const baseline = { value: 320 };
+    const progress = { value: 0 };
+    const ready = { value: 0 };
+
+    activatePrearmedDismissProgress(gestureProgress, baseline, progress, ready);
+
+    expect(baseline.value).toBe(0);
+    expect(progress.value).toBe(0.4);
+    expect(ready.value).toBe(1);
   });
 });

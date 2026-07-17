@@ -14,6 +14,12 @@ export type ReturnCapsule = Readonly<{
   fromRoute: string;
   toRoute: string;
   elements: readonly SessionElement[];
+  /**
+   * The retained native descriptors contain a current, fully-ready END
+   * capture. Opening restoration establishes this invariant. Idle prearming
+   * re-establishes it after layout or content invalidation.
+   */
+  captureReady: boolean;
 }>;
 
 type ReturnRequest = Readonly<{
@@ -63,7 +69,21 @@ export function createReturnCapsule(
     fromRoute: session.fromRoute,
     toRoute: session.toRoute,
     elements: session.elements,
+    // Opening MOVE transitions are allowed to capture only their selected
+    // START pixels. A close needs current END pixels, so the provider must
+    // explicitly idle-prearm this capsule before interactive use.
+    captureReady: false,
   };
+}
+
+/** Replaces a capsule without changing its native transition identities. */
+export function withReturnCaptureReady(
+  capsule: ReturnCapsule,
+  captureReady: boolean
+): ReturnCapsule {
+  return capsule.captureReady === captureReady
+    ? capsule
+    : { ...capsule, captureReady };
 }
 
 export function returnCapsuleMatches(
@@ -139,12 +159,15 @@ export function createRetainedCloseSession({
   duration,
   motion,
   interaction,
+  prearmed = capsule.captureReady,
 }: {
   id: number;
   capsule: ReturnCapsule;
   duration: number;
   motion: SharedTransitionMotion;
   interaction: SharedTransitionInteraction;
+  /** Reuse a capture that was refreshed and parked while the route was idle. */
+  prearmed?: boolean;
 }): SharedTransitionSession {
   return {
     id,
@@ -155,17 +178,18 @@ export function createRetainedCloseSession({
     motion,
     interaction,
     retained: true,
+    prearmed,
     outcome: "pending",
-    phase: "rearming",
+    phase: prearmed ? "ready" : "rearming",
     navigation: "deferred",
     active: true,
     degraded: false,
     failure: null,
     elements: capsule.elements.map((element) => ({
       ...element,
-      startReady: false,
-      endReady: false,
-      ready: false,
+      startReady: prearmed,
+      endReady: prearmed && element.end != null,
+      ready: prearmed,
       restored: false,
     })),
   };

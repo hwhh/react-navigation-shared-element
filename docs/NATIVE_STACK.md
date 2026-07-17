@@ -9,7 +9,9 @@ The division of responsibility is deliberate:
 - `@hwhh/react-native-shared-element` captures, measures, renders, hides, and restores exact native nodes.
 - Reanimated 4 supplies one UI-thread `SharedValue<number>` for every element in a session.
 - This package owns the deterministic capture/readiness/restoration protocol.
-- `Scene` composes the incoming/outgoing route opacity from that same Reanimated clock.
+- A paired native-hierarchy backdrop crossfades source and destination residual
+  scenes. `Scene` supplies the route-opacity fallback only when that root
+  capture is unavailable.
 - The active clone surface is an absolute provider sibling on both platforms. It stays in the same mounted Fabric
   surface as its lifecycle event target, above the app-owned navigator.
 - Your app owns the navigator and supplies the open or close action.
@@ -17,7 +19,7 @@ The division of responsibility is deliberate:
 ## Requirements
 
 - React Native 0.86 with Fabric enabled.
-- `@hwhh/react-native-shared-element 0.9.0-rc0-fabric.6` with the exact endpoint lifecycle protocol and `./reanimated` entry point.
+- `@hwhh/react-native-shared-element 0.9.0-rc0-fabric.7` with the exact endpoint lifecycle protocol, hierarchy backdrop capture, and `./reanimated` entry point.
 - `react-native-gesture-handler >=2.28` for the package-owned downward dismiss gesture.
 - `react-native-reanimated >=4.5 <5` and `react-native-worklets >=0.10.1 <1`.
 - A native-stack route whose competing navigator animation and interactive gesture are disabled while this coordinator
@@ -44,9 +46,25 @@ belong only to the root and `./js-stack` legacy adapter.
 </Stack.Navigator>
 ```
 
-Each screen should keep its real background on `Scene` (or one of its descendants). The provider captures a scene
-backdrop after its shared source leases are active, then renders that backdrop above the opaque native card until the
-destination endpoints are ready. No transparent route contract is required.
+Each screen should keep its real background on `Scene` (or one of its
+descendants). The provider captures the committed mounted native hierarchy
+after its shared source leases are active. Once the destination semantic and
+surface leases are ready, it captures the same stable hierarchy again as a
+separate immutable destination residual. Those two planes crossfade behind the
+shared card; the live route scenes stay opaque and neither root endpoint is
+concealed. The coordinated options helper makes only native-stack's outer card
+transparent; no app-authored transparent-route contract is required. Fabric
+roots use a bounded UIKit hierarchy raster on iOS and a forced full-view
+capture on Android; neither path recursively walks the React tree.
+
+Completed return capsules remain mounted at progress `1`. When a close starts,
+the provider supplies a direction-independent UI-thread derived value
+(`1 - progress`) from its first render, avoiding a transient endpoint reset
+while JavaScript changes session direction. After native restoration, the
+completed session remains locked until the UI thread parks active progress at
+`0` and acknowledges that idle baseline. A later overlay can therefore consume
+the clock directly without a begin-time reset, and a prearmed dismiss activation
+cannot be overwritten by cleanup from the preceding session.
 
 Interactive native-stack swipe progress is not exposed to this coordinator. Use `useSharedTransitionDismiss` for the
 package-owned downward card gesture, or an app-owned close control. Leave the native-stack gesture enabled only on
@@ -193,9 +211,13 @@ import {
 />;
 ```
 
-`coordinatedSharedTransitionNativeStackOptions` is the immutable coordinated preset used by the helper. It disables
-the competing navigator animation and gesture, hides the native header, keeps an ordinary `card` presentation,
-and leaves each screen's real content surface intact.
+`coordinatedSharedTransitionNativeStackOptions` is the immutable coordinated
+preset used by the helper. It disables the competing navigator animation and
+gesture, hides the native header, and keeps an ordinary `card` presentation.
+The outer native-stack card is transparent so the previous route remains
+available beneath the provider compositor. Each scene content tree paints its
+own final background; the paired residual captures own continuity during
+coordinated motion.
 
 ### Coordinating every removal path
 
@@ -233,12 +255,16 @@ Expandable card screens can use `useSharedTransitionDismiss` in place of the
 removal hook. It installs the same removal guard plus a full-screen downward
 gesture. Pass a Reanimated `SharedValue<number>` through `scrollOffset` to
 activate dismissal only at the scroll view's top edge; `enabled` can exclude
-editing or mutation-locked states.
+editing or mutation-locked states. Returning to scroll-top automatically
+refreshes and parks the retained END capture before the gesture is re-enabled.
+Change `refreshKey` whenever detail pixels mutate without replacing a shared
+element's Fabric identity.
 
 ```tsx
 useSharedTransitionDismiss(descriptor, {
   enabled: !editing && !saving,
   scrollOffset,
+  refreshKey: expense.updatedAt,
 });
 ```
 
@@ -264,8 +290,12 @@ poison the next request.
 
 ## Request contract
 
-`begin(request)` returns `false` only when another session already owns the coordinator. That is a debounce signal: do
-not dispatch a second navigation action. Every non-busy request is consumed and returns `true`.
+`begin(request)` returns `false` when another visible session owns the
+coordinator, or when a caller tries to start interactive tracking before its
+retained END capture is parked. That is a debounce signal: do not dispatch a
+second navigation action. Invisible idle prearm is different: it owns and
+coalesces the first request, returns `true`, then replays it after native
+restoration and queued publications. Every other non-busy request is consumed.
 
 For a consumed request:
 
@@ -339,24 +369,35 @@ The protocol is intentionally strict:
 2. Add surface sources without unmounting foreground capture hosts, then wait
    for the surface leases. Nested semantic pixels are therefore absent from
    each surface snapshot.
-3. Capture the scene backdrop after both source barriers, leaving holes where shared
-   pixels were removed and avoiding duplicate translucent/text rasters.
+3. Capture the rendered native scene hierarchy after both source barriers, leaving holes where shared pixels were
+   removed and avoiding duplicate translucent/text rasters. The primitive owns a bounded native capture rather than a
+   recursive React-level screenshot.
 4. Dispatch the opening navigation only after all source barriers.
 5. Capture foreground destinations first, then refresh their owning surface
-   with those nested pixels concealed. Reveal the live native card beneath the
-   still-opaque backdrop only after every exact destination is ready.
-6. Start every element, backdrop, and route handoff from the same Reanimated
-   shared value.
+   with those nested pixels concealed.
+6. With every destination lease still active, capture the stable provider root
+   again as an independent destination residual. Keep both root leases visible
+   and start the residual crossfade plus every shared element from the same
+   Reanimated shared value.
 7. On each successful nested opening, push an inactive return capsule with
-   immutable START captures and concrete endpoint identities. A close rearms
-   the newest matching capsule's foreground ENDs first, discards any newer
-   stale descendants, keeps its retained surface dormant and identity-stable,
-   then refreshes that surface after its nested pixels are concealed. It
-   reverses the same clock and defers `goBack` until every clone has landed. A
-   cancelled close restores that capsule; a committed close reveals the parent
-   capsule. A new opening reconciles direct-removed sibling branches before it
-   appends. `maxRetainedDepth` bounds native bitmap ownership (default `2`, hard
-   cap `8`); deeper history falls back to ordinary navigation.
+   immutable START captures and concrete endpoint identities. Opening MOVE is
+   permitted to capture only selected START pixels, so this capsule is not yet
+   interactive-ready. At the next committed idle boundary, after queued remote
+   publications flush, refresh foreground ENDs at endpoint progress, then their
+   owning surface, then the destination residual. Park the capture only after
+   every tier reports `ready` and then `restored`. The next drag reuses those
+   current END pixels without a capture barrier and publishes its full
+   accumulated translation on the first overlay commit. Scroll-top, route
+   refocus, identity-stable content `refreshKey` changes, and endpoint
+   republication invalidate and repeat this idle prearm. A navigation request
+   arriving during invisible prearm is owned, coalesced, and replayed exactly
+   once after the authoritative idle boundary. A close still discards newer
+   stale descendants, reverses the same clock, and defers `goBack` until every
+   clone has landed. A cancelled close restores that capsule; a committed close
+   reveals the parent capsule. A new opening reconciles direct-removed sibling
+   branches before it appends.
+   `maxRetainedDepth` bounds native bitmap ownership (default `2`, hard cap
+   `8`); deeper history falls back to ordinary navigation.
 8. Set every transition inactive in one state change, then wait for every
    `restored` event before unlocking the coordinator. A committed close keeps
    the compositor above native-stack until its outgoing route is gone.

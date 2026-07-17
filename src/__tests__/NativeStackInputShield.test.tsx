@@ -37,6 +37,7 @@ jest.mock("react-native-reanimated", () => ({
     System: "system",
   },
   runOnJS: (callback: (...args: unknown[]) => unknown) => callback,
+  useAnimatedReaction: jest.fn(),
   useDerivedValue: (factory: () => unknown) => ({ value: factory() }),
   useReducedMotion: () => false,
   useSharedValue: (value: number) => ({ value }),

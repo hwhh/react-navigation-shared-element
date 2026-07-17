@@ -23,6 +23,17 @@ const mockPanHandlers: Record<
   string,
   ((...args: unknown[]) => unknown) | undefined
 > = {};
+let mockAnimatedReactionHandler:
+  | ((value: number, previous: number | null) => void)
+  | undefined;
+let mockDeferUIWork = false;
+let mockPendingUIWork: (() => void)[] = [];
+
+function flushMockUIWork() {
+  const pending = mockPendingUIWork;
+  mockPendingUIWork = [];
+  for (const work of pending) work();
+}
 
 jest.mock("react-native", () => ({
   AccessibilityInfo: {
@@ -45,7 +56,17 @@ jest.mock("react-native-reanimated", () => ({
     System: "system",
   },
   runOnJS: (callback: (...args: unknown[]) => unknown) => callback,
-  useDerivedValue: (factory: () => unknown) => ({ value: factory() }),
+  useDerivedValue: (factory: () => unknown) => ({
+    get value() {
+      return factory();
+    },
+  }),
+  useAnimatedReaction: (
+    _prepare: () => number,
+    react: (value: number, previous: number | null) => void
+  ) => {
+    mockAnimatedReactionHandler = react;
+  },
   useReducedMotion: () => false,
   useAnimatedStyle: (factory: () => unknown) => factory(),
   useSharedValue: (value: number) => {
@@ -70,7 +91,14 @@ jest.mock("react-native-worklets", () => ({
   scheduleOnUI: (
     callback: (...args: unknown[]) => unknown,
     ...args: unknown[]
-  ) => callback(...args),
+  ) => {
+    const work = () => callback(...args);
+    if (mockDeferUIWork) {
+      mockPendingUIWork.push(work);
+      return;
+    }
+    work();
+  },
 }));
 
 jest.mock("react-native-gesture-handler", () => {
@@ -224,6 +252,46 @@ async function lifecycle(
   });
 }
 
+async function rearmRetainedTransitions(
+  tree: ReactTestRenderer,
+  transitionIds: readonly number[]
+) {
+  const pending = new Set(transitionIds);
+  while (pending.size > 0) {
+    const activeIds = transitions(tree.root)
+      .filter(
+        (transition) =>
+          pending.has(transition.props.transitionId) &&
+          transition.props.active === true
+      )
+      .map((transition) => transition.props.transitionId);
+    expect(activeIds.length).toBeGreaterThan(0);
+    for (const transitionId of activeIds) {
+      pending.delete(transitionId);
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "ready"
+      );
+    }
+  }
+}
+
+async function parkRetainedTransitions(
+  tree: ReactTestRenderer,
+  transitionIds: readonly number[]
+) {
+  await rearmRetainedTransitions(tree, transitionIds);
+  for (const transitionId of transitionIds) {
+    const transition = transitions(tree.root).find(
+      (candidate) => candidate.props.transitionId === transitionId
+    )!;
+    expect(transition.props.active).toBe(false);
+    await lifecycle(transition, "restored");
+  }
+}
+
 function publishProviderRoots(root: ReactTestInstance) {
   const primitives = root.findAllByType("PrimitiveSharedElement" as never);
   expect(primitives).toHaveLength(2);
@@ -243,6 +311,7 @@ async function completeCardOpen({
   destinationSceneOwner,
   destinationCardOwner,
   action,
+  beforeRestore,
 }: {
   tree: ReactTestRenderer;
   fromRoute: string;
@@ -253,6 +322,7 @@ async function completeCardOpen({
   destinationSceneOwner: object;
   destinationCardOwner: object;
   action: jest.Mock;
+  beforeRestore?: () => void;
 }) {
   act(() => {
     expect(
@@ -297,6 +367,17 @@ async function completeCardOpen({
     )!,
     "ready"
   );
+  const pairedBackdrop = transitions(tree.root).find(
+    (transition) => transition.props.transitionId === backdropId
+  )!;
+  expect(pairedBackdrop.props).toMatchObject({
+    animation: "fade",
+    concealStart: false,
+    concealEnd: false,
+    end: { node: rootSnapshot },
+  });
+  await lifecycle(pairedBackdrop, "ready");
+  beforeRestore?.();
   for (const transitionId of [backdropId, cardId]) {
     await lifecycle(
       transitions(tree.root).find(
@@ -306,7 +387,22 @@ async function completeCardOpen({
     );
   }
   expect(coordinator!.phase).toBe("idle");
-  return { backdropId, cardId };
+  const dismissOwner = {};
+  act(() => {
+    coordinator!.registerDismissGesture(dismissOwner, {
+      request: {
+        direction: "close",
+        interaction: "interactive",
+        fromRoute: toRoute,
+        toRoute: fromRoute,
+        elements: ["card"],
+        action: jest.fn(),
+      },
+      distance: 800,
+    });
+  });
+  await parkRetainedTransitions(tree, [backdropId, cardId]);
+  return { backdropId, cardId, dismissOwner };
 }
 
 async function commitRetainedCardClose({
@@ -336,14 +432,7 @@ async function commitRetainedCardClose({
       })
     ).toBe(true);
   });
-  for (const transitionId of transitionIds) {
-    await lifecycle(
-      transitions(tree.root).find(
-        (transition) => transition.props.transitionId === transitionId
-      )!,
-      "ready"
-    );
-  }
+  await rearmRetainedTransitions(tree, transitionIds);
   act(() => {
     expect(coordinator!.settleInteractive(true)).toBe(true);
   });
@@ -361,7 +450,74 @@ async function commitRetainedCardClose({
 }
 
 describe("retained interactive card lifecycle", () => {
-  it("anchors visible drag progress when retained endpoints become ready", async () => {
+  afterEach(() => {
+    mockDeferUIWork = false;
+    flushMockUIWork();
+    jest.useRealTimers();
+  });
+
+  it("uses one native-hierarchy capture host without an opaque staging cover", () => {
+    let tree: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider
+          backgroundColor="#ececf2"
+          reducedMotion="never"
+        >
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+
+    const primitives = tree.root.findAllByType(
+      "PrimitiveSharedElement" as never
+    );
+    expect(primitives).toHaveLength(2);
+    expect(primitives[0].props.captureMode).toBeUndefined();
+    expect(primitives[1].props.captureMode).toBe("hierarchy");
+
+    const navigation = primitives[1].find(
+      (node) => node.props.importantForAccessibility !== undefined
+    );
+    expect(navigation.props.style).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ backgroundColor: "#ececf2" }),
+      ])
+    );
+    act(() => {
+      coordinator!.registerScene("list", {}, listScene);
+      coordinator!.registerElement("list", "card", {}, listCard);
+      coordinator!.begin({
+        direction: "open",
+        fromRoute: "list",
+        toRoute: "detail",
+        elements: ["card"],
+        action: jest.fn(),
+      });
+    });
+    const overlay = tree.root.find(
+      (node) => node.type === "View" && node.props.collapsable === false
+    );
+    expect(overlay.props.style).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          position: "absolute",
+          inset: 0,
+        }),
+      ])
+    );
+    expect(overlay.props.style).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          backgroundColor: expect.anything(),
+        }),
+      ])
+    );
+
+    act(() => tree.unmount());
+  });
+
+  it("follows the finger immediately from a parked retained capture", async () => {
     const open = jest.fn();
     const close = jest.fn();
     const listSceneOwner = {};
@@ -383,7 +539,7 @@ describe("retained interactive card lifecycle", () => {
       coordinator!.registerScene("list", listSceneOwner, listScene);
       coordinator!.registerElement("list", "card", listCardOwner, listCard);
     });
-    const { backdropId, cardId } = await completeCardOpen({
+    await completeCardOpen({
       tree,
       fromRoute: "list",
       toRoute: "detail",
@@ -409,39 +565,345 @@ describe("retained interactive card lifecycle", () => {
         distance: 800,
       });
     });
+    mockDeferUIWork = true;
     act(() => {
       mockPanHandlers.onTouchesDown?.({
         allTouches: [{ absoluteX: 100, absoluteY: 100 }],
       });
-      expect(coordinator!.begin(closeRequest)).toBe(true);
-      mockPanHandlers.onUpdate?.({ translationY: 320 });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 420 }] },
+        { activate: jest.fn(), fail: jest.fn() }
+      );
     });
     expect(coordinator!.gestureProgress.value).toBe(0.4);
-    expect(coordinator!.progress.value).toBe(0);
-    expect(coordinator!.interactiveReady.value).toBe(0);
-
-    for (const transitionId of [backdropId, cardId]) {
-      await lifecycle(
-        transitions(tree.root).find(
-          (transition) => transition.props.transitionId === transitionId
-        )!,
-        "ready"
-      );
-    }
     expect(coordinator!.phase).toBe("interacting");
-    expect(coordinator!.interactiveReady.value).toBe(1);
+    expect(coordinator!.interactiveReady.value).toBe(0);
     expect(coordinator!.progress.value).toBe(0);
+    expect(mockPendingUIWork).toHaveLength(1);
+
+    act(() => {
+      mockDeferUIWork = false;
+      flushMockUIWork();
+    });
+    expect(coordinator!.interactiveReady.value).toBe(1);
+    expect(coordinator!.progress.value).toBe(0.4);
 
     act(() => {
       mockPanHandlers.onUpdate?.({ translationY: 360 });
     });
     expect(coordinator!.gestureProgress.value).toBe(0.45);
-    expect(coordinator!.progress.value).toBeCloseTo(0.05);
+    expect(coordinator!.progress.value).toBeCloseTo(0.45);
 
     act(() => {
       mockPanHandlers.onEnd?.({ velocityY: 0 });
     });
     expect(close).toHaveBeenCalledTimes(1);
+
+    act(() => tree.unmount());
+  });
+
+  it("flushes deferred app publication before the initial idle prearm", async () => {
+    const listSceneOwner = {};
+    const listCardOwner = {};
+    const detailSceneOwner = {};
+    const detailCardOwner = {};
+    const dismissOwner = {};
+    const calls: string[] = [];
+    let publicationSawActiveCapture = true;
+
+    let tree: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider reducedMotion="never">
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+    act(() => {
+      coordinator!.registerScene("list", listSceneOwner, listScene);
+      coordinator!.registerElement("list", "card", listCardOwner, listCard);
+    });
+
+    await completeCardOpen({
+      tree,
+      fromRoute: "list",
+      toRoute: "detail",
+      sourceCard: listCard,
+      destinationScene: detailScene,
+      destinationCard: detailCard,
+      destinationSceneOwner: detailSceneOwner,
+      destinationCardOwner: detailCardOwner,
+      action: jest.fn(),
+      beforeRestore: () => {
+        act(() => {
+          coordinator!.registerDismissGesture(dismissOwner, {
+            request: {
+              direction: "close",
+              interaction: "interactive",
+              fromRoute: "detail",
+              toRoute: "list",
+              elements: ["card"],
+              action: jest.fn(),
+            },
+            distance: 800,
+          });
+          coordinator!.deferUntilIdle(() => {
+            calls.push("publication");
+            publicationSawActiveCapture = transitions(tree.root).some(
+              (transition) => transition.props.active === true
+            );
+          });
+        });
+      },
+    });
+
+    expect(calls).toEqual(["publication"]);
+    expect(publicationSawActiveCapture).toBe(false);
+    act(() => tree.unmount());
+  });
+
+  it("queues one navigation request that arrives during invisible prearm", async () => {
+    const listSceneOwner = {};
+    const listCardOwner = {};
+    const detailSceneOwner = {};
+    const detailCardOwner = {};
+    const openExpense = jest.fn();
+
+    let tree: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider reducedMotion="never">
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+    act(() => {
+      coordinator!.registerScene("list", listSceneOwner, listScene);
+      coordinator!.registerElement("list", "card", listCardOwner, listCard);
+    });
+    const retained = await completeCardOpen({
+      tree,
+      fromRoute: "list",
+      toRoute: "detail",
+      sourceCard: listCard,
+      destinationScene: detailScene,
+      destinationCard: detailCard,
+      destinationSceneOwner: detailSceneOwner,
+      destinationCardOwner: detailCardOwner,
+      action: jest.fn(),
+    });
+
+    const closeRegistration = {
+      request: {
+        direction: "close" as const,
+        interaction: "interactive" as const,
+        fromRoute: "detail",
+        toRoute: "list",
+        elements: ["card"],
+        action: jest.fn(),
+      },
+      distance: 800,
+    };
+    act(() => {
+      coordinator!.registerDismissGesture(retained.dismissOwner, null);
+      coordinator!.registerDismissGesture(
+        retained.dismissOwner,
+        closeRegistration
+      );
+    });
+    expect(
+      transitions(tree.root).some(
+        (transition) =>
+          transition.props.active && transition.props.refreshRetainedEnd
+      )
+    ).toBe(true);
+
+    act(() => {
+      expect(
+        coordinator!.begin({
+          direction: "open",
+          fromRoute: "detail",
+          toRoute: "expense",
+          elements: ["card"],
+          action: openExpense,
+        })
+      ).toBe(true);
+      expect(
+        coordinator!.begin({
+          direction: "open",
+          fromRoute: "detail",
+          toRoute: "expense",
+          elements: ["card"],
+          action: openExpense,
+        })
+      ).toBe(true);
+    });
+    expect(openExpense).not.toHaveBeenCalled();
+
+    await parkRetainedTransitions(tree, [retained.backdropId, retained.cardId]);
+    const queuedCard = transitions(tree.root).find(
+      (transition) =>
+        transition.props.active && transition.props.start.node === detailCard
+    )!;
+    await lifecycle(queuedCard, "start-ready");
+    const queuedBackdrop = transitions(tree.root).find(
+      (transition) =>
+        transition.props.active && transition.props.start.node === rootSnapshot
+    )!;
+    await lifecycle(queuedBackdrop, "ready");
+    expect(openExpense).toHaveBeenCalledTimes(1);
+
+    act(() => tree.unmount());
+  });
+
+  it("refreshes at scroll-top before re-enabling interactive dismissal", async () => {
+    const listSceneOwner = {};
+    const listCardOwner = {};
+    const detailSceneOwner = {};
+    const detailCardOwner = {};
+    const scrollOffset = { value: 0 };
+    const dismissOwner = {};
+    const closeRequest = {
+      direction: "close" as const,
+      interaction: "interactive" as const,
+      fromRoute: "detail",
+      toRoute: "list",
+      elements: ["card"],
+      action: jest.fn(),
+    };
+
+    let tree: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider reducedMotion="never">
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+    act(() => {
+      coordinator!.registerScene("list", listSceneOwner, listScene);
+      coordinator!.registerElement("list", "card", listCardOwner, listCard);
+    });
+    const retained = await completeCardOpen({
+      tree,
+      fromRoute: "list",
+      toRoute: "detail",
+      sourceCard: listCard,
+      destinationScene: detailScene,
+      destinationCard: detailCard,
+      destinationSceneOwner: detailSceneOwner,
+      destinationCardOwner: detailCardOwner,
+      action: jest.fn(),
+    });
+    act(() => {
+      coordinator!.registerDismissGesture(dismissOwner, {
+        request: closeRequest,
+        distance: 800,
+        scrollOffset,
+      });
+    });
+    act(() => {
+      mockAnimatedReactionHandler?.(120, 0);
+      mockAnimatedReactionHandler?.(0, 120);
+    });
+
+    expect(coordinator!.canBeginInteractive(closeRequest)).toBe(false);
+    expect(
+      transitions(tree.root).some(
+        (transition) =>
+          transition.props.active && transition.props.refreshRetainedEnd
+      )
+    ).toBe(true);
+    await parkRetainedTransitions(tree, [retained.backdropId, retained.cardId]);
+    expect(coordinator!.canBeginInteractive(closeRequest)).toBe(true);
+
+    act(() => tree.unmount());
+  });
+
+  it("repeats idle prearm when content invalidates an in-flight capture", async () => {
+    const listSceneOwner = {};
+    const listCardOwner = {};
+    const detailSceneOwner = {};
+    const detailCardOwner = {};
+
+    let tree: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider reducedMotion="never">
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+    act(() => {
+      coordinator!.registerScene("list", listSceneOwner, listScene);
+      coordinator!.registerElement("list", "card", listCardOwner, listCard);
+    });
+    const retained = await completeCardOpen({
+      tree,
+      fromRoute: "list",
+      toRoute: "detail",
+      sourceCard: listCard,
+      destinationScene: detailScene,
+      destinationCard: detailCard,
+      destinationSceneOwner: detailSceneOwner,
+      destinationCardOwner: detailCardOwner,
+      action: jest.fn(),
+    });
+    const registration = (refreshKey: number) => ({
+      request: {
+        direction: "close" as const,
+        interaction: "interactive" as const,
+        fromRoute: "detail",
+        toRoute: "list",
+        elements: ["card"],
+        action: jest.fn(),
+      },
+      distance: 800,
+      refreshKey,
+    });
+
+    act(() => {
+      coordinator!.registerDismissGesture(retained.dismissOwner, null);
+      coordinator!.registerDismissGesture(
+        retained.dismissOwner,
+        registration(1)
+      );
+    });
+    expect(
+      transitions(tree.root).some(
+        (transition) =>
+          transition.props.active && transition.props.refreshRetainedEnd
+      )
+    ).toBe(true);
+    act(() => {
+      coordinator!.registerDismissGesture(retained.dismissOwner, null);
+      coordinator!.registerDismissGesture(
+        retained.dismissOwner,
+        registration(2)
+      );
+    });
+
+    await parkRetainedTransitions(tree, [retained.backdropId, retained.cardId]);
+    await act(async () => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    expect(coordinator!.canBeginInteractive(registration(2).request)).toBe(
+      false
+    );
+    expect(
+      transitions(tree.root).some(
+        (transition) =>
+          transition.props.active && transition.props.refreshRetainedEnd
+      )
+    ).toBe(true);
+    await parkRetainedTransitions(tree, [retained.backdropId, retained.cardId]);
+    expect(coordinator!.canBeginInteractive(registration(2).request)).toBe(
+      true
+    );
 
     act(() => tree.unmount());
   });
@@ -493,6 +955,12 @@ describe("retained interactive card lifecycle", () => {
       )!,
       "ready"
     );
+    await lifecycle(
+      transitions(tree.root).find(
+        (transition) => transition.props.transitionId === backdropId
+      )!,
+      "ready"
+    );
     for (const transitionId of [backdropId, cardId]) {
       await lifecycle(
         transitions(tree.root).find(
@@ -503,7 +971,25 @@ describe("retained interactive card lifecycle", () => {
     }
     expect(transitions(tree.root)).toHaveLength(2);
 
+    const closeRequest = {
+      direction: "close" as const,
+      interaction: "interactive" as const,
+      fromRoute: "detail",
+      toRoute: "list",
+      elements: ["card"],
+      action: jest.fn(),
+    };
+    const dismissOwner = {};
     act(() => {
+      coordinator!.registerDismissGesture(dismissOwner, {
+        request: closeRequest,
+        distance: 800,
+      });
+    });
+    await parkRetainedTransitions(tree, [backdropId, cardId]);
+
+    act(() => {
+      coordinator!.registerDismissGesture(dismissOwner, null);
       detailSceneHost.props.onNode(null);
       detailCardHost.props.onNode(null);
       tree.update(<ActivityProviderFixture mode="hidden" />);
@@ -513,25 +999,17 @@ describe("retained interactive card lifecycle", () => {
     act(() => {
       detailSceneHost.props.onNode(detailScene);
       detailCardHost.props.onNode(detailCard);
+      coordinator!.registerDismissGesture(dismissOwner, {
+        request: closeRequest,
+        distance: 800,
+      });
     });
+    await act(async () => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    await parkRetainedTransitions(tree, [backdropId, cardId]);
 
-    const closeRequest = {
-      direction: "close" as const,
-      interaction: "interactive" as const,
-      fromRoute: "detail",
-      toRoute: "list",
-      elements: ["card"],
-      action: jest.fn(),
-    };
     act(() => expect(coordinator!.begin(closeRequest)).toBe(true));
-    for (const transitionId of [backdropId, cardId]) {
-      await lifecycle(
-        transitions(tree.root).find(
-          (transition) => transition.props.transitionId === transitionId
-        )!,
-        "ready"
-      );
-    }
     expect(coordinator!.phase).toBe("interacting");
     act(() => expect(coordinator!.settleInteractive(false)).toBe(true));
     for (const transitionId of [backdropId, cardId]) {
@@ -628,21 +1106,33 @@ describe("retained interactive card lifecycle", () => {
     )!;
     expect(pairedOpeningSurface.props.end.node).toBe(detailCard);
     await lifecycle(pairedOpeningSurface, "ready");
+    await lifecycle(
+      transitions(tree.root).find(
+        (transition) =>
+          transition.props.transitionId === openingBackdrop.props.transitionId
+      )!,
+      "ready"
+    );
     for (const transition of transitions(tree.root)) {
       await lifecycle(transition, "restored");
     }
 
+    const closeRequest = {
+      direction: "close",
+      interaction: "interactive" as const,
+      fromRoute: "detail",
+      toRoute: "list",
+      elements: [{ id: "surface", layer: "surface" }, "title"],
+      action: jest.fn(),
+    } as const;
     act(() => {
-      expect(
-        coordinator!.begin({
-          direction: "close",
-          interaction: "interactive",
-          fromRoute: "detail",
-          toRoute: "list",
-          elements: [{ id: "surface", layer: "surface" }, "title"],
-          action: jest.fn(),
-        })
-      ).toBe(true);
+      coordinator!.registerDismissGesture(
+        {},
+        {
+          request: closeRequest,
+          distance: 800,
+        }
+      );
     });
 
     const retainedSurface = transitions(tree.root).find(
@@ -682,7 +1172,22 @@ describe("retained interactive card lifecycle", () => {
       (transition) => transition.props.start.node === rootSnapshot
     )!;
     await lifecycle(retainedBackdrop, "ready");
+    for (const transition of transitions(tree.root)) {
+      expect(transition.props.active).toBe(false);
+      await lifecycle(transition, "restored");
+    }
+
+    act(() => {
+      expect(coordinator!.begin(closeRequest)).toBe(true);
+    });
     expect(coordinator!.phase).toBe("interacting");
+    expect(
+      transitions(tree.root).every(
+        (transition) =>
+          transition.props.active === true &&
+          transition.props.refreshRetainedEnd === false
+      )
+    ).toBe(true);
 
     act(() => {
       expect(coordinator!.settleInteractive(false)).toBe(true);
@@ -691,6 +1196,137 @@ describe("retained interactive card lifecycle", () => {
       await lifecycle(transition, "restored");
     }
     expect(coordinator!.phase).toBe("idle");
+
+    act(() => tree.unmount());
+  });
+
+  it("refreshes a destination deadline only for accepted staged progress", () => {
+    jest.useFakeTimers();
+    const onFailure = jest.fn();
+    const listSceneOwner = {};
+    const listSurfaceOwner = {};
+    const listTitleOwner = {};
+    const detailSceneOwner = {};
+    const detailSurfaceOwner = {};
+    const detailTitleOwner = {};
+
+    let tree: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider
+          phaseTimeoutMs={100}
+          reducedMotion="never"
+          onFailure={onFailure}
+        >
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+
+    const emit = (
+      transition: ReactTestInstance,
+      phase: "ready" | "start-ready" | "end-ready"
+    ) => {
+      act(() => {
+        transition.props.onLifecycle({
+          nativeEvent: {
+            transitionId: transition.props.transitionId,
+            phase,
+            reason: "test",
+            startNode: identity(transition.props.start?.node),
+            endNode: identity(transition.props.end?.node),
+          },
+        });
+      });
+    };
+
+    act(() => {
+      coordinator!.registerScene("list", listSceneOwner, listScene);
+      coordinator!.registerElement(
+        "list",
+        "surface",
+        listSurfaceOwner,
+        listCard
+      );
+      coordinator!.registerElement("list", "title", listTitleOwner, listTitle);
+      expect(
+        coordinator!.begin({
+          direction: "open",
+          fromRoute: "list",
+          toRoute: "detail",
+          elements: [{ id: "surface", layer: "surface" }, "title"],
+          action: jest.fn(),
+        })
+      ).toBe(true);
+    });
+
+    emit(
+      transitions(tree.root).find(
+        (transition) => transition.props.start.node === listTitle
+      )!,
+      "start-ready"
+    );
+    emit(
+      transitions(tree.root).find(
+        (transition) => transition.props.start.node === listCard
+      )!,
+      "start-ready"
+    );
+    emit(
+      transitions(tree.root).find(
+        (transition) => transition.props.start.node === rootSnapshot
+      )!,
+      "ready"
+    );
+    expect(coordinator!.phase).toBe("waiting-destination");
+
+    act(() => {
+      coordinator!.registerScene("detail", detailSceneOwner, detailScene);
+      coordinator!.registerElement(
+        "detail",
+        "surface",
+        detailSurfaceOwner,
+        detailCard
+      );
+      coordinator!.registerElement(
+        "detail",
+        "title",
+        detailTitleOwner,
+        detailTitle
+      );
+    });
+    const title = transitions(tree.root).find(
+      (transition) => transition.props.end?.node === detailTitle
+    )!;
+    expect(title).toBeDefined();
+    expect(
+      transitions(tree.root).find(
+        (transition) => transition.props.start.node === listCard
+      )!.props.end
+    ).toBeUndefined();
+
+    act(() => jest.advanceTimersByTime(80));
+    emit(title, "end-ready");
+    expect(
+      transitions(tree.root).find(
+        (transition) => transition.props.start.node === listCard
+      )!.props.end.node
+    ).toBe(detailCard);
+
+    act(() => jest.advanceTimersByTime(80));
+    expect(coordinator!.phase).toBe("waiting-destination");
+    expect(onFailure).not.toHaveBeenCalled();
+
+    // Repeating the accepted pulse is a reducer no-op and must not extend the
+    // inactivity deadline a second time.
+    emit(title, "end-ready");
+    act(() => jest.advanceTimersByTime(21));
+    expect(coordinator!.phase).toBe("restoring");
+    expect(coordinator!.failure?.code).toBe("destination-timeout");
+    expect(onFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "destination-timeout" })
+    );
 
     act(() => tree.unmount());
   });
@@ -744,6 +1380,13 @@ describe("retained interactive card lifecycle", () => {
       (transition) => transition.props.start.node === rootSnapshot
     );
     expect(openingBackdrop).toBeDefined();
+    expect(openingBackdrop!.props.concealStart).toBe(false);
+    expect(openingBackdrop!.props.concealEnd).toBe(false);
+    expect(
+      transitions(tree.root).find(
+        (transition) => transition.props.start.node === listCard
+      )!.props.concealStart
+    ).toBe(true);
     await lifecycle(openingBackdrop!, "ready");
 
     act(() => {
@@ -762,6 +1405,15 @@ describe("retained interactive card lifecycle", () => {
     );
     expect(pairedCard).toBeDefined();
     await lifecycle(pairedCard!, "ready");
+    const pairedBackdrop = transitions(tree.root).find(
+      (transition) =>
+        transition.props.transitionId === openingBackdrop!.props.transitionId
+    )!;
+    expect(pairedBackdrop.props).toMatchObject({
+      animation: "fade",
+      end: { node: rootSnapshot },
+    });
+    await lifecycle(pairedBackdrop, "ready");
 
     for (const transition of transitions(tree.root)) {
       await lifecycle(transition, "restored");
@@ -771,6 +1423,10 @@ describe("retained interactive card lifecycle", () => {
     expect(dormant).toHaveLength(2);
     expect(
       dormant.every((transition) => transition.props.active === false)
+    ).toBe(true);
+    const dormantProgress = dormant[0].props.progress;
+    expect(
+      dormant.every((transition) => transition.props.progress.value === 1)
     ).toBe(true);
     const dormantOverlay = tree.root.find(
       (node) => node.type === "View" && node.props.collapsable === false
@@ -788,11 +1444,59 @@ describe("retained interactive card lifecycle", () => {
       action: close,
     };
     act(() => {
+      coordinator!.registerDismissGesture(
+        {},
+        {
+          request: closeRequest,
+          distance: 800,
+        }
+      );
+    });
+    expect(dormantProgress.value).toBe(1);
+    expect(
+      transitions(tree.root).every(
+        (transition) => transition.props.progress.value === 1
+      )
+    ).toBe(true);
+    const rearmingCard = transitions(tree.root).find(
+      (transition) =>
+        transition.props.transitionId === pairedCard!.props.transitionId
+    )!;
+    const waitingBackdrop = transitions(tree.root).find(
+      (transition) =>
+        transition.props.transitionId === pairedBackdrop.props.transitionId
+    )!;
+    expect(rearmingCard.props.active).toBe(true);
+    expect(waitingBackdrop.props).toMatchObject({
+      active: false,
+      refreshRetainedEnd: true,
+    });
+    await lifecycle(rearmingCard, "ready");
+    const refreshingBackdrop = transitions(tree.root).find(
+      (transition) =>
+        transition.props.transitionId === pairedBackdrop.props.transitionId
+    )!;
+    expect(refreshingBackdrop.props).toMatchObject({
+      active: true,
+      refreshRetainedEnd: true,
+    });
+    await lifecycle(refreshingBackdrop, "ready");
+    for (const transition of transitions(tree.root)) {
+      expect(transition.props.active).toBe(false);
+      await lifecycle(transition, "restored");
+    }
+
+    act(() => {
       expect(coordinator!.begin(closeRequest)).toBe(true);
     });
-    for (const transition of transitions(tree.root)) {
-      await lifecycle(transition, "ready");
-    }
+    expect(coordinator!.phase).toBe("interacting");
+    expect(
+      transitions(tree.root).every(
+        (transition) =>
+          transition.props.active === true &&
+          transition.props.refreshRetainedEnd === false
+      )
+    ).toBe(true);
     act(() => {
       expect(coordinator!.settleInteractive(false)).toBe(true);
     });
@@ -809,9 +1513,7 @@ describe("retained interactive card lifecycle", () => {
     act(() => {
       expect(coordinator!.begin(closeRequest)).toBe(true);
     });
-    for (const transition of transitions(tree.root)) {
-      await lifecycle(transition, "ready");
-    }
+    expect(coordinator!.phase).toBe("interacting");
     act(() => {
       expect(coordinator!.settleInteractive(true)).toBe(true);
     });
@@ -832,7 +1534,7 @@ describe("retained interactive card lifecycle", () => {
     globalThis.cancelAnimationFrame = previousCancelFrame;
   });
 
-  it("restores the parent capsule after a nested close, cancellation, and committed close", async () => {
+  it("parks the clock between nested opens and restores each return capsule", async () => {
     const listSceneOwner = {};
     const listCardOwner = {};
     const groupSceneOwner = {};
@@ -894,6 +1596,21 @@ describe("retained interactive card lifecycle", () => {
       )!,
       "ready"
     );
+    await lifecycle(
+      transitions(tree.root).find(
+        (transition) => transition.props.transitionId === outerBackdropId
+      )!,
+      "ready"
+    );
+    const innerOpenRequest = {
+      direction: "open" as const,
+      fromRoute: "group",
+      toRoute: "expense",
+      elements: ["card"],
+      action: openExpense,
+    };
+    const idlePublication = jest.fn();
+    mockDeferUIWork = true;
     for (const transitionId of [outerBackdropId, outerCardId]) {
       await lifecycle(
         transitions(tree.root).find(
@@ -903,20 +1620,31 @@ describe("retained interactive card lifecycle", () => {
       );
     }
     expect(transitions(tree.root)).toHaveLength(2);
+    expect(coordinator!.phase).toBe("complete");
+    expect(coordinator!.progress.value).toBe(1);
+    act(() => {
+      coordinator!.deferUntilIdle(idlePublication);
+      expect(coordinator!.begin(innerOpenRequest)).toBe(false);
+    });
+    expect(idlePublication).not.toHaveBeenCalled();
+    expect(mockPendingUIWork).toHaveLength(1);
 
     act(() => {
-      coordinator!.begin({
-        direction: "open",
-        fromRoute: "group",
-        toRoute: "expense",
-        elements: ["card"],
-        action: openExpense,
-      });
+      mockDeferUIWork = false;
+      flushMockUIWork();
+    });
+    expect(coordinator!.phase).toBe("idle");
+    expect(coordinator!.progress.value).toBe(0);
+    expect(idlePublication).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      expect(coordinator!.begin(innerOpenRequest)).toBe(true);
     });
     const innerCard = transitions(tree.root).find(
       (transition) =>
         transition.props.start.node === detailCard && transition.props.active
     )!;
+    expect(innerCard.props.progress.value).toBe(0);
     const innerCardId = innerCard.props.transitionId;
     await lifecycle(innerCard, "start-ready");
     const innerBackdrop = transitions(tree.root).find(
@@ -941,6 +1669,12 @@ describe("retained interactive card lifecycle", () => {
       )!,
       "ready"
     );
+    await lifecycle(
+      transitions(tree.root).find(
+        (transition) => transition.props.transitionId === innerBackdropId
+      )!,
+      "ready"
+    );
     for (const transitionId of [innerBackdropId, innerCardId]) {
       await lifecycle(
         transitions(tree.root).find(
@@ -960,16 +1694,18 @@ describe("retained interactive card lifecycle", () => {
       action: closeExpense,
     };
     act(() => {
+      coordinator!.registerDismissGesture(
+        {},
+        {
+          request: innerCloseRequest,
+          distance: 800,
+        }
+      );
+    });
+    await parkRetainedTransitions(tree, [innerBackdropId, innerCardId]);
+    act(() => {
       expect(coordinator!.begin(innerCloseRequest)).toBe(true);
     });
-    for (const transitionId of [innerBackdropId, innerCardId]) {
-      await lifecycle(
-        transitions(tree.root).find(
-          (transition) => transition.props.transitionId === transitionId
-        )!,
-        "ready"
-      );
-    }
     act(() => {
       expect(coordinator!.settleInteractive(true)).toBe(true);
     });
@@ -998,16 +1734,18 @@ describe("retained interactive card lifecycle", () => {
       action: closeGroup,
     };
     act(() => {
+      coordinator!.registerDismissGesture(
+        {},
+        {
+          request: outerCloseRequest,
+          distance: 800,
+        }
+      );
+    });
+    await parkRetainedTransitions(tree, [outerBackdropId, outerCardId]);
+    act(() => {
       expect(coordinator!.begin(outerCloseRequest)).toBe(true);
     });
-    for (const transitionId of [outerBackdropId, outerCardId]) {
-      await lifecycle(
-        transitions(tree.root).find(
-          (transition) => transition.props.transitionId === transitionId
-        )!,
-        "ready"
-      );
-    }
     act(() => {
       expect(coordinator!.settleInteractive(false)).toBe(true);
     });
@@ -1025,14 +1763,6 @@ describe("retained interactive card lifecycle", () => {
     act(() => {
       expect(coordinator!.begin(outerCloseRequest)).toBe(true);
     });
-    for (const transitionId of [outerBackdropId, outerCardId]) {
-      await lifecycle(
-        transitions(tree.root).find(
-          (transition) => transition.props.transitionId === transitionId
-        )!,
-        "ready"
-      );
-    }
     act(() => {
       expect(coordinator!.settleInteractive(true)).toBe(true);
     });
