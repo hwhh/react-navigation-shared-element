@@ -46,6 +46,12 @@ export type SharedTransitionDismissOptions = Readonly<{
   distance?: number;
   /** The gesture activates only while this UI-thread scroll offset is at the top. */
   scrollOffset?: SharedValue<number>;
+  /**
+   * Change this value after shared or non-shared detail content mutates. The
+   * retained return compositor is refreshed and parked while the route is
+   * idle, keeping the next drag finger-synchronous.
+   */
+  refreshKey?: string | number;
 }>;
 
 type PendingRemoval = {
@@ -262,6 +268,7 @@ function useSharedTransitionRemovalInternal(
       },
       distance: dismissDistance,
       scrollOffset: dismissOptions.scrollOffset,
+      refreshKey: dismissOptions.refreshKey,
     });
     return () => registerDismissGesture(dismissOwner.current, null);
   }, [
@@ -269,6 +276,7 @@ function useSharedTransitionRemovalInternal(
     dismissDistance,
     dismissEnabled,
     dismissOptions?.scrollOffset,
+    dismissOptions?.refreshKey,
     dispatchDismiss,
     registerDismissGesture,
   ]);

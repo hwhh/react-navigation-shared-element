@@ -498,6 +498,29 @@ describe("useSharedTransitionRemoval", () => {
     expect(mockRegisterDismissGesture).toHaveBeenLastCalledWith(owner, null);
   });
 
+  it("republishes the same gesture owner when refreshKey changes", () => {
+    act(() =>
+      tree.update(
+        <DismissProbe transition={descriptor} options={{ refreshKey: 1 }} />
+      )
+    );
+    const first = [...mockRegisterDismissGesture.mock.calls]
+      .reverse()
+      .find((call) => call[1]?.refreshKey === 1);
+    expect(first?.[1]).toMatchObject({ refreshKey: 1 });
+
+    act(() =>
+      tree.update(
+        <DismissProbe transition={descriptor} options={{ refreshKey: 2 }} />
+      )
+    );
+    const second = [...mockRegisterDismissGesture.mock.calls]
+      .reverse()
+      .find((call) => call[1]?.refreshKey === 2);
+    expect(second?.[0]).toBe(first?.[0]);
+    expect(second?.[1]).toMatchObject({ refreshKey: 2 });
+  });
+
   it("preserves the removal policy for non-gesture back attempts", () => {
     const policy = jest.fn(() => "handled" as const);
     act(() =>

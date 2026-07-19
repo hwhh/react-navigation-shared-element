@@ -5,6 +5,7 @@ import {
   withTiming,
 } from "react-native-reanimated";
 
+import { settleInteractiveDismissProgress } from "../native-stack/dismissGesture";
 import {
   createProgressAnimation,
   motionDurationUpperBound,
@@ -12,12 +13,14 @@ import {
 } from "../native-stack/motion";
 
 jest.mock("react-native-reanimated", () => ({
+  cancelAnimation: jest.fn(),
   Easing: { bezier: jest.fn(() => "curve") },
   ReduceMotion: {
     Always: "always",
     Never: "never",
     System: "system",
   },
+  runOnJS: (callback: (...args: unknown[]) => unknown) => callback,
   withSpring: jest.fn((value: number) => value),
   withTiming: jest.fn((value: number) => value),
 }));
@@ -93,6 +96,38 @@ describe("native-stack motion policy", () => {
       onComplete
     );
   });
+
+  it.each([ReduceMotion.Always, ReduceMotion.System, ReduceMotion.Never])(
+    "forwards the reduced-motion policy into UI-thread settlement",
+    (policy) => {
+      const gestureProgress = { value: 0.4 };
+      const progress = { value: 0.4 };
+      const ready = { value: 1 };
+
+      settleInteractiveDismissProgress(
+        gestureProgress,
+        progress,
+        ready,
+        true,
+        0,
+        "timing",
+        520,
+        policy,
+        jest.fn()
+      );
+
+      expect(ready.value).toBe(0);
+      expect(progress.value).toBe(1);
+      expect(withTiming).toHaveBeenCalledWith(
+        1,
+        expect.objectContaining({
+          duration: 312,
+          reduceMotion: policy,
+        }),
+        expect.any(Function)
+      );
+    }
+  );
 
   it.each([
     [Number.NaN, 0],

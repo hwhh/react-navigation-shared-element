@@ -6,6 +6,7 @@ import {
   normalizeRetainedDepth,
   retainReturnCapsule,
   returnCapsuleMatches,
+  withReturnCaptureReady,
   type ReturnCapsule,
 } from "../native-stack/capsule";
 import {
@@ -59,11 +60,17 @@ function completedOpenSession() {
   return {
     ...session,
     phase: "complete" as const,
+    navigation: "action" as const,
     active: false,
     elements: session.elements.map((element) => ({
       ...element,
+      config:
+        element.kind === "backdrop"
+          ? { ...element.config, animation: "fade" as const }
+          : element.config,
+      end: element.kind === "backdrop" ? element.start : element.end,
       startReady: true,
-      endReady: element.kind !== "backdrop",
+      endReady: true,
       ready: true,
       restored: true,
     })),
@@ -86,6 +93,7 @@ describe("retained native-stack return capsule", () => {
     expect(capsule).toMatchObject({
       fromRoute: "expenses",
       toRoute: "expense:1",
+      captureReady: false,
     });
     expect(capsule.elements.map((element) => element.kind)).toEqual([
       "backdrop",
@@ -97,6 +105,13 @@ describe("retained native-stack return capsule", () => {
     ]);
     expect(capsule.elements[1].start).toBe(open.elements[1].start);
     expect(capsule.elements[1].end).toBe(open.elements[1].end);
+    expect(capsule.elements[0]).toMatchObject({
+      config: { animation: "fade" },
+      startReady: true,
+      endReady: true,
+      ready: true,
+    });
+    expect(capsule.elements[0].end).toBe(capsule.elements[0].start);
   });
 
   it("matches only the exact reversed semantic contract", () => {
@@ -200,7 +215,27 @@ describe("retained native-stack return capsule", () => {
       200, 201, 202,
     ]);
     expect(close.elements.every((element) => !element.ready)).toBe(true);
+    expect(close.elements[0].start).toBe(capsule.elements[0].start);
+    expect(close.elements[0].end).toBe(capsule.elements[0].end);
+    expect(close.elements[0].end).toBe(close.elements[0].start);
     expect(close.elements[1].start).toBe(capsule.elements[1].start);
     expect(close.elements[1].end).toBe(capsule.elements[1].end);
+  });
+
+  it("starts immediately only after END pixels were explicitly parked", () => {
+    const stale = createReturnCapsule(completedOpenSession());
+    const parked = withReturnCaptureReady(stale, true);
+    const close = createRetainedCloseSession({
+      id: 9,
+      capsule: parked,
+      duration: 520,
+      motion: "timing",
+      interaction: "interactive",
+    });
+
+    expect(stale.captureReady).toBe(false);
+    expect(parked.elements).toBe(stale.elements);
+    expect(close).toMatchObject({ phase: "ready", prearmed: true });
+    expect(close.elements.every((element) => element.ready)).toBe(true);
   });
 });

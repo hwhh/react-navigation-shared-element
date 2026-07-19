@@ -51,6 +51,8 @@ export type SharedTransitionSession = Readonly<{
   motion: SharedTransitionMotion;
   interaction: SharedTransitionInteraction;
   retained: boolean;
+  /** A retained close can start from an idle-refreshed native capture. */
+  prearmed?: boolean;
   outcome: SharedTransitionOutcome;
   phase: Exclude<SharedTransitionPhase, "idle">;
   navigation: NavigationDispatch;
@@ -83,6 +85,7 @@ export type SharedTransitionAction =
       dispatch: Extract<NavigationDispatch, "action" | "fallback">;
     }
   | { type: "start-motion"; sessionId: number }
+  | { type: "park-retained"; sessionId: number }
   | { type: "settle-interaction"; sessionId: number }
   | { type: "degrade-missing-destination"; sessionId: number }
   | { type: "finish-motion"; sessionId: number }
@@ -92,6 +95,8 @@ export type SharedTransitionAction =
       type: "fail";
       sessionId: number;
       expectedPhase?: SharedTransitionSession["phase"];
+      /** Reject a queued capture timeout after accepted same-phase progress. */
+      expectedCaptureMilestone?: string;
       failure: SharedTransitionFailure;
     }
   | {
@@ -144,9 +149,91 @@ const emptyIdentity: SharedElementIdentity = {
 
 export type SourceCaptureStage = "foreground" | "surface" | "complete";
 
+const CAPTURE_INACTIVITY_PHASES = new Set<SharedTransitionSession["phase"]>([
+  "capturing-source",
+  "capturing-backdrop",
+  "waiting-destination",
+  "rearming",
+]);
+
+function endpointIdentityKey(endpoint: SharedElementEndpoint | null) {
+  if (!endpoint) return "-";
+  const identityKey = (identity: SharedElementIdentity) =>
+    `${identity.nodeHandle}:${identity.surfaceId}:${identity.mountGeneration}`;
+  return `${identityKey(nodeIdentity(endpoint.node))}@${identityKey(
+    nodeIdentity(endpoint.ancestor)
+  )}`;
+}
+
+/**
+ * Stable token for meaningful progress inside a serialized capture phase.
+ *
+ * The provider uses this as an inactivity deadline key and includes the same
+ * token in the eventual timeout action. That second check closes the narrow
+ * race where an old timer callback is already queued while React cleans up its
+ * effect after an accepted lifecycle update.
+ */
+export function captureInactivityMilestone(
+  session: SharedTransitionSession | null
+) {
+  if (!session || !CAPTURE_INACTIVITY_PHASES.has(session.phase)) return null;
+  return `${session.phase}|${session.elements
+    .map(
+      (element) =>
+        `${element.transitionId}:${endpointIdentityKey(element.end)}:${
+          element.startReady ? 1 : 0
+        }:${element.endReady ? 1 : 0}:${element.ready ? 1 : 0}`
+    )
+    .join("|")}`;
+}
+
+/**
+ * Semantic surfaces snapshot their descendants, so nested foreground leases
+ * must settle first. Chrome surfaces only capture their own style and geometry;
+ * they can be measured alongside nested semantic elements without duplicating
+ * descendant pixels.
+ */
+export function surfaceCaptureNeedsForegroundBarrier(
+  element: SessionElement,
+  side: "start" | "end"
+): boolean {
+  if (element.kind !== "element" || element.config.layer !== "surface") {
+    return false;
+  }
+  return element[side]?.node.captureMode !== "chrome";
+}
+
+function foregroundDestinationCaptureSettled(session: SharedTransitionSession) {
+  return session.elements
+    .filter(
+      (element) =>
+        element.kind === "element" && element.config.layer !== "surface"
+    )
+    .every((element) => (element.end ? element.endReady : element.ready));
+}
+
+/** True while a retained element is intentionally inactive behind a barrier. */
+export function retainedCaptureIsStaged(
+  session: SharedTransitionSession,
+  element: SessionElement
+) {
+  if (!session.retained) return false;
+  if (element.kind === "backdrop") {
+    return session.elements
+      .filter((candidate) => candidate.kind === "element")
+      .some((candidate) => !candidate.ready);
+  }
+  return (
+    element.config.layer === "surface" &&
+    surfaceCaptureNeedsForegroundBarrier(element, "end") &&
+    !foregroundDestinationCaptureSettled(session)
+  );
+}
+
 /**
  * One source phase, with two deterministic native capture barriers. Foreground
- * leases must exist before a parent surface is allowed to snapshot them.
+ * leases must exist before a semantic parent surface is allowed to snapshot
+ * them. Pixel-free chrome surfaces share the foreground barrier.
  */
 export function sourceCaptureStage(
   elements: readonly SessionElement[]
@@ -155,12 +242,20 @@ export function sourceCaptureStage(
   const foreground = sources.filter(
     (element) => element.config.layer !== "surface"
   );
-  if (!foreground.every((element) => element.startReady)) {
-    return "foreground";
-  }
   const surfaces = sources.filter(
     (element) => element.config.layer === "surface"
   );
+  if (!foreground.every((element) => element.startReady)) {
+    if (
+      surfaces.length > 0 &&
+      surfaces.every(
+        (element) => !surfaceCaptureNeedsForegroundBarrier(element, "start")
+      )
+    ) {
+      return "surface";
+    }
+    return "foreground";
+  }
   return surfaces.every((element) => element.startReady)
     ? "complete"
     : "surface";
@@ -183,7 +278,7 @@ function deriveReadiness(
   ) {
     return session;
   }
-  const backdrop = session.elements.find(
+  let backdrop = session.elements.find(
     (element) => element.kind === "backdrop"
   );
   if (session.retained) {
@@ -191,6 +286,33 @@ function deriveReadiness(
       ...session,
       phase: allReady(session) ? "ready" : "rearming",
     };
+  }
+  if (
+    backdrop &&
+    !backdrop.end &&
+    (session.navigation === "action" || session.navigation === "fallback") &&
+    session.elements
+      .filter((element) => element.kind === "element")
+      .every((element) => element.end != null && element.ready)
+  ) {
+    // Pair the same stable provider root only after destination semantic and
+    // surface leases are active. This state change is atomic with readiness:
+    // there is no effect window where registry churn can race a stale root
+    // capture, and the state always matches the exact native endpoint props.
+    const elements = session.elements.map((element) =>
+      element.kind === "backdrop"
+        ? {
+            ...element,
+            config: { ...element.config, animation: "fade" as const },
+            end: element.start,
+            endReady: false,
+            ready: false,
+            restored: false,
+          }
+        : element
+    );
+    session = { ...session, elements };
+    backdrop = elements.find((element) => element.kind === "backdrop");
   }
   if (sourceCaptureStage(session.elements) !== "complete") {
     return session.phase === "capturing-source"
@@ -200,13 +322,36 @@ function deriveReadiness(
   // The renderer mounts foreground lanes first, then surface lanes while
   // keeping the foreground leases alive. Only after both barriers may the
   // scene backdrop capture the source with all shared pixels removed.
-  if (backdrop && !backdrop.ready) {
+  if (backdrop && !backdrop.end && !backdrop.ready) {
     return session.phase === "capturing-backdrop"
       ? session
       : { ...session, phase: "capturing-backdrop" };
   }
   if (session.navigation === "pending") {
     return { ...session, phase: "source-ready" };
+  }
+  // Once navigation has mounted the entering route, the same stable provider
+  // root is captured again with destination semantic leases active. Motion
+  // cannot begin until that residual END exists and is immutable.
+  if (backdrop && !backdrop.end) {
+    return session.phase === "waiting-destination"
+      ? session
+      : { ...session, phase: "waiting-destination" };
+  }
+  if (
+    backdrop?.end &&
+    !backdrop.ready &&
+    session.elements
+      .filter((element) => element.kind === "element")
+      .every((element) => element.ready)
+  ) {
+    // Destination semantics and the destination residual are independent
+    // native barriers. Giving the residual its own phase also gives its
+    // bounded hierarchy capture a fresh deadline instead of sharing whatever
+    // remains of the destination-element timeout.
+    return session.phase === "capturing-backdrop"
+      ? session
+      : { ...session, phase: "capturing-backdrop" };
   }
   return {
     ...session,
@@ -240,7 +385,9 @@ function failure(
     },
     elements: session.elements.map((element) => ({
       ...element,
-      restored: false,
+      // A retained tier that never crossed its activation barrier owns no
+      // visibility lease for this attempt and cannot emit a restored pulse.
+      restored: retainedCaptureIsStaged(session, element),
     })),
   };
 }
@@ -365,6 +512,7 @@ export function createSharedTransitionSession(input: {
     active: true,
     interaction: input.interaction ?? "automatic",
     retained: false,
+    prearmed: false,
     outcome: "pending",
     degraded: false,
     failure: null,
@@ -410,7 +558,8 @@ export function sharedTransitionReducer(
       session.phase === "ready" ||
       session.phase === "interacting" ||
       session.phase === "animating";
-    const elements = session.elements.map((element) => {
+    let elements = session.elements.map((element) => {
+      if (element.kind === "backdrop") return element;
       const end = action.endpoints.get(element.config.id) ?? null;
       // A source-only close target is frozen once its remount grace expires,
       // but other real destinations must remain generation-tracked through
@@ -449,6 +598,27 @@ export function sharedTransitionReducer(
         ),
       };
     }
+    const pendingBackdrop = elements.find(
+      (element) =>
+        element.kind === "backdrop" && element.end != null && !element.ready
+    );
+    if (pendingBackdrop) {
+      // A destination endpoint changed while its residual root capture was in
+      // flight. Cancel only that END. The immutable one-sided START remains
+      // valid and will be paired again after the replacement lease is ready.
+      elements = elements.map((element) =>
+        element === pendingBackdrop
+          ? {
+              ...element,
+              config: { ...element.config, animation: "fade-out" as const },
+              end: null,
+              endReady: false,
+              ready: true,
+              restored: false,
+            }
+          : element
+      );
+    }
     return {
       session: deriveReadiness({ ...session, elements }),
     };
@@ -460,6 +630,14 @@ export function sharedTransitionReducer(
     );
     if (index < 0) return state;
     const current = session.elements[index];
+    if (
+      retainedCaptureIsStaged(session, current) &&
+      action.event.phase !== "restored"
+    ) {
+      // Reject impossible/stale pulses from a retained native host that the
+      // renderer deliberately kept inactive behind an earlier barrier.
+      return state;
+    }
     if (!lifecycleMatches(current, action.event)) return state;
     if (action.event.phase === "capture-failed") {
       if (session.phase === "restoring" || session.phase === "complete") {
@@ -551,6 +729,21 @@ export function sharedTransitionReducer(
         ...session,
         phase:
           session.interaction === "interactive" ? "interacting" : "animating",
+      },
+    };
+  }
+
+  if (action.type === "park-retained") {
+    if (!session.retained || session.phase !== "ready") return state;
+    return {
+      session: {
+        ...session,
+        phase: "restoring",
+        active: false,
+        elements: session.elements.map((element) => ({
+          ...element,
+          restored: false,
+        })),
       },
     };
   }
@@ -657,7 +850,9 @@ export function sharedTransitionReducer(
     if (
       session.phase === "restoring" ||
       session.phase === "complete" ||
-      (action.expectedPhase && action.expectedPhase !== session.phase)
+      (action.expectedPhase && action.expectedPhase !== session.phase) ||
+      (action.expectedCaptureMilestone !== undefined &&
+        action.expectedCaptureMilestone !== captureInactivityMilestone(session))
     ) {
       return state;
     }
@@ -675,7 +870,7 @@ export function sharedTransitionReducer(
         failure: { ...action.failure, sessionId: session.id },
         elements: session.elements.map((element) => ({
           ...element,
-          restored: false,
+          restored: retainedCaptureIsStaged(session, element),
         })),
       },
     };

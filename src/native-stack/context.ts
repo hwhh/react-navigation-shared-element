@@ -52,6 +52,7 @@ export type SharedTransitionDismissRegistration = Readonly<{
   request: SharedTransitionRequest;
   scrollOffset?: SharedValue<number>;
   distance: number;
+  refreshKey?: string | number;
 }>;
 
 export type SharedTransitionSceneRole =

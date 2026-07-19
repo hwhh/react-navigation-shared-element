@@ -37,11 +37,19 @@ jest.mock("react-native-reanimated", () => ({
     System: "system",
   },
   runOnJS: (callback: (...args: unknown[]) => unknown) => callback,
+  useAnimatedReaction: jest.fn(),
   useDerivedValue: (factory: () => unknown) => ({ value: factory() }),
   useReducedMotion: () => false,
   useSharedValue: (value: number) => ({ value }),
   withSpring: jest.fn((value: number) => value),
   withTiming: jest.fn((value: number) => value),
+}));
+
+jest.mock("react-native-worklets", () => ({
+  scheduleOnUI: (
+    callback: (...args: unknown[]) => unknown,
+    ...args: unknown[]
+  ) => callback(...args),
 }));
 
 jest.mock("react-native-gesture-handler", () => {

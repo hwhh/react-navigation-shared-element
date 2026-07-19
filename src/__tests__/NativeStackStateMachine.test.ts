@@ -9,6 +9,7 @@ import {
 import { nodeIdentity } from "../native-stack/registry";
 import {
   canClearCompletedSession,
+  captureInactivityMilestone,
   createSharedTransitionSession,
   initialSharedTransitionState,
   normalizeTransitionElements,
@@ -28,7 +29,8 @@ import type {
 
 function node(
   nodeHandle: number,
-  mountGeneration: number
+  mountGeneration: number,
+  captureMode: ExactSharedElementNode["captureMode"] = "default"
 ): ExactSharedElementNode {
   return {
     ref: {},
@@ -36,12 +38,17 @@ function node(
     surfaceId: 7,
     mountGeneration,
     isParent: true,
+    captureMode,
   };
 }
 
-function endpoint(handle: number, generation = 1): SharedElementEndpoint {
+function endpoint(
+  handle: number,
+  generation = 1,
+  captureMode: ExactSharedElementNode["captureMode"] = "default"
+): SharedElementEndpoint {
   return {
-    node: node(handle, generation),
+    node: node(handle, generation, captureMode),
     ancestor: node(handle + 1_000, generation),
   };
 }
@@ -133,6 +140,37 @@ function degradedRestoringState() {
 }
 
 describe("native-stack shared transition state machine", () => {
+  it("parks a ready retained capture only after native restoration", () => {
+    const ready: SharedTransitionSession = {
+      ...session("close", true),
+      retained: true,
+      prearmed: false,
+      phase: "ready",
+      navigation: "deferred",
+      elements: session("close", true).elements.map((element) => ({
+        ...element,
+        startReady: true,
+        endReady: true,
+        ready: true,
+        restored: false,
+      })),
+    };
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: ready,
+    });
+
+    state = reduce(state, { type: "park-retained", sessionId: ready.id });
+    expect(state.session).toMatchObject({
+      phase: "restoring",
+      active: false,
+    });
+    state = event(state, 0, "restored");
+    expect(state.session?.phase).toBe("restoring");
+    state = event(state, 1, "restored");
+    expect(state.session?.phase).toBe("complete");
+  });
+
   it("orders foreground, surface, and backdrop capture barriers", () => {
     const elements = normalizeTransitionElements([
       { id: "surface", layer: "surface" },
@@ -185,6 +223,160 @@ describe("native-stack shared transition state machine", () => {
     expect(state.session?.phase).toBe("capturing-backdrop");
     state = event(state, 0, "ready");
     expect(state.session?.phase).toBe("source-ready");
+  });
+
+  it("shares the foreground source barrier with a pixel-free chrome surface", () => {
+    const elements = normalizeTransitionElements([
+      { id: "surface", layer: "surface" },
+      "title",
+      "avatar",
+    ]);
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: createSharedTransitionSession({
+        id: 11,
+        firstTransitionId: 100,
+        direction: "open",
+        fromRoute: "list",
+        toRoute: "detail",
+        duration: 600,
+        motion: "timing",
+        elements,
+        sources: new Map([
+          ["surface", endpoint(1, 1, "chrome")],
+          ["title", endpoint(2)],
+          ["avatar", endpoint(3)],
+        ]),
+        destinations: new Map([
+          ["surface", null],
+          ["title", null],
+          ["avatar", null],
+        ]),
+        backdrop: endpoint(90),
+      }),
+    });
+
+    expect(sourceCaptureStage(state.session!.elements)).toBe("surface");
+    state = event(state, 1, "start-ready");
+    expect(state.session?.phase).toBe("capturing-source");
+    state = event(state, 2, "start-ready");
+    expect(state.session?.phase).toBe("capturing-source");
+    state = event(state, 3, "start-ready");
+    expect(state.session?.phase).toBe("capturing-backdrop");
+    expect(sourceCaptureStage(state.session!.elements)).toBe("complete");
+  });
+
+  it("pairs an immutable destination residual only after semantic destinations are ready", () => {
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: createSharedTransitionSession({
+        id: 11,
+        firstTransitionId: 100,
+        direction: "open",
+        fromRoute: "list",
+        toRoute: "detail",
+        duration: 600,
+        motion: "timing",
+        elements: normalizeTransitionElements(["card"]),
+        sources: new Map([["card", endpoint(1)]]),
+        destinations: new Map([["card", null]]),
+        backdrop: endpoint(90, 1, "hierarchy"),
+      }),
+    });
+
+    state = event(state, 1, "start-ready");
+    state = event(state, 0, "ready");
+    expect(state.session?.phase).toBe("source-ready");
+    state = reduce(state, {
+      type: "navigation-dispatched",
+      sessionId: 11,
+      dispatch: "action",
+    });
+    state = reduce(state, {
+      type: "sync-destination",
+      sessionId: 11,
+      endpoints: new Map([["card", endpoint(11)]]),
+    });
+    expect(state.session?.phase).toBe("waiting-destination");
+    expect(state.session?.elements[0].end).toBeNull();
+    state = event(state, 1, "ready");
+
+    expect(state.session?.elements[0]).toMatchObject({
+      kind: "backdrop",
+      config: { animation: "fade" },
+      endReady: false,
+      ready: false,
+    });
+    expect(state.session?.elements[0].end).not.toBeNull();
+    expect(state.session?.phase).toBe("capturing-backdrop");
+
+    state = event(state, 0, "ready");
+    expect(state.session?.phase).toBe("ready");
+  });
+
+  it("restarts a pending destination residual after a semantic endpoint changes", () => {
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: createSharedTransitionSession({
+        id: 11,
+        firstTransitionId: 100,
+        direction: "open",
+        fromRoute: "list",
+        toRoute: "detail",
+        duration: 600,
+        motion: "timing",
+        elements: normalizeTransitionElements(["card"]),
+        sources: new Map([["card", endpoint(1)]]),
+        destinations: new Map([["card", null]]),
+        backdrop: endpoint(90, 1, "hierarchy"),
+      }),
+    });
+    state = event(state, 1, "start-ready");
+    state = event(state, 0, "ready");
+    state = reduce(state, {
+      type: "navigation-dispatched",
+      sessionId: 11,
+      dispatch: "action",
+    });
+    state = reduce(state, {
+      type: "sync-destination",
+      sessionId: 11,
+      endpoints: new Map([["card", endpoint(11)]]),
+    });
+    state = event(state, 1, "ready");
+    expect(state.session?.phase).toBe("capturing-backdrop");
+    expect(state.session?.elements[0]).toMatchObject({
+      config: { animation: "fade" },
+      end: expect.anything(),
+      ready: false,
+    });
+
+    state = reduce(state, {
+      type: "sync-destination",
+      sessionId: 11,
+      endpoints: new Map([["card", endpoint(11, 2)]]),
+    });
+    expect(state.session?.phase).toBe("waiting-destination");
+    expect(state.session?.elements[0]).toMatchObject({
+      config: { animation: "fade-out" },
+      end: null,
+      startReady: true,
+      ready: true,
+    });
+    expect(state.session?.elements[1]).toMatchObject({
+      endReady: false,
+      ready: false,
+    });
+
+    state = event(state, 1, "ready");
+    expect(state.session?.phase).toBe("capturing-backdrop");
+    expect(state.session?.elements[0]).toMatchObject({
+      config: { animation: "fade" },
+      end: expect.anything(),
+      ready: false,
+    });
+    state = event(state, 0, "ready");
+    expect(state.session?.phase).toBe("ready");
   });
 
   it("captures every source before opening, then starts and restores as a group", () => {
@@ -337,6 +529,7 @@ describe("native-stack shared transition state machine", () => {
         duration: 520,
         motion: "timing",
         interaction: "interactive",
+        prearmed: false,
       }),
     });
     state = event(state, 0, "ready");
@@ -388,6 +581,62 @@ describe("native-stack shared transition state machine", () => {
       active: false,
     });
     expect(shouldDispatchNavigation(state.session!)).toBe(false);
+  });
+
+  it("ignores an inactive retained backdrop and restores a pre-barrier failure without a timeout", () => {
+    const opening = createSharedTransitionSession({
+      id: 11,
+      firstTransitionId: 100,
+      direction: "open",
+      fromRoute: "list",
+      toRoute: "detail",
+      duration: 600,
+      motion: "timing",
+      elements: normalizeTransitionElements(["card"]),
+      sources: new Map([["card", endpoint(1)]]),
+      destinations: new Map([["card", endpoint(11)]]),
+      backdrop: endpoint(90, 1, "hierarchy"),
+    });
+    const completed: SharedTransitionSession = {
+      ...opening,
+      phase: "complete",
+      navigation: "action",
+      active: false,
+      elements: opening.elements.map((element) => ({
+        ...element,
+        config:
+          element.kind === "backdrop"
+            ? { ...element.config, animation: "fade" }
+            : element.config,
+        end: element.kind === "backdrop" ? element.start : element.end,
+        startReady: true,
+        endReady: true,
+        ready: true,
+        restored: true,
+      })),
+    };
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: createRetainedCloseSession({
+        id: 12,
+        capsule: createReturnCapsule(completed),
+        duration: 520,
+        motion: "timing",
+        interaction: "interactive",
+        prearmed: false,
+      }),
+    });
+
+    expect(event(state, 0, "ready")).toBe(state);
+    state = event(state, 1, "capture-failed");
+    expect(state.session).toMatchObject({
+      phase: "restoring",
+      outcome: "cancelled",
+      elements: [{ kind: "backdrop", restored: true }, { restored: false }],
+    });
+
+    state = event(state, 1, "restored");
+    expect(state.session?.phase).toBe("complete");
   });
 
   it("keeps close deferred if a retained target detaches before readiness", () => {
@@ -779,6 +1028,40 @@ describe("native-stack shared transition state machine", () => {
       failure: timeout,
     });
     expect(failed.session?.phase).toBe("restoring");
+  });
+
+  it("rejects a queued capture deadline after same-phase progress", () => {
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: session(),
+    });
+    const staleMilestone = captureInactivityMilestone(state.session)!;
+    state = event(state, 0, "start-ready");
+    expect(state.session?.phase).toBe("capturing-source");
+    const currentMilestone = captureInactivityMilestone(state.session)!;
+    expect(currentMilestone).not.toBe(staleMilestone);
+
+    const timeout: SharedTransitionFailure = {
+      code: "source-timeout",
+      message: "source timed out",
+    };
+    const stale = reduce(state, {
+      type: "fail",
+      sessionId: 11,
+      expectedPhase: "capturing-source",
+      expectedCaptureMilestone: staleMilestone,
+      failure: timeout,
+    });
+    expect(stale).toBe(state);
+
+    const current = reduce(state, {
+      type: "fail",
+      sessionId: 11,
+      expectedPhase: "capturing-source",
+      expectedCaptureMilestone: currentMilestone,
+      failure: timeout,
+    });
+    expect(current.session?.phase).toBe("restoring");
   });
 
   it("rejects duplicate transition, source, and destination ids", () => {

@@ -37,6 +37,7 @@ export function createProgressAnimation({
   velocity?: number;
   onComplete: AnimationCallback;
 }): number {
+  "worklet";
   if (motion === "spring") {
     return withSpring(
       target,

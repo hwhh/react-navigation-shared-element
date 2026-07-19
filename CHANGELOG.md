@@ -5,6 +5,53 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 `4.0.0-rc.1` section are inherited from upstream
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element).
 
+## [4.0.0-rc.8] - 2026-07-16
+
+### Fixed
+
+- Interactive native-stack dismissal now starts its terminal spring or timing
+  animation on the UI thread at finger-up. A busy JavaScript runtime can no
+  longer pause the card before it restores or commits.
+- A release that reaches the UI runtime before React publishes the interactive
+  session keeps its terminal progress. Late activation cannot overwrite that
+  clock with the final drag sample, eliminating restore snaps.
+
+## [4.0.0-rc.7] - 2026-07-16
+
+### Changed
+
+- Native-stack backdrops now use the primitive's retained native-hierarchy
+  capture mode instead of an opaque staging cover or an experimental live mode.
+- A backdrop owns immutable source and destination residual captures. Semantic
+  elements and their chrome fly above that paired crossfade while live route
+  scenes remain opaque, so one compositor—not nested scene opacity—owns the
+  handoff.
+- Retained closes refresh the destination residual only after foreground and
+  surface END leases are ready, preserving continuity after the detail screen
+  scrolls or changes.
+- Retained END pixels now refresh and park at a committed idle boundary. The
+  package-owned dismiss gesture reuses that capture from its first frame,
+  preserving all finger travel instead of anchoring after a late rearm.
+- `useSharedTransitionDismiss` accepts `refreshKey`; scroll-top and route
+  refocus also invalidate the parked capture automatically. Queued app
+  publications flush before prearm, and a navigation tap during that invisible
+  maintenance is replayed exactly once afterward.
+
+### Fixed
+
+- Opening and closing no longer blank the visible source while a full-scene
+  backdrop is prepared, preserving native-rendered and effect-backed pixels.
+- Dormant retained captures stay pinned at progress `1`, and closing derives
+  reverse progress directly on the UI thread. A rearmed close therefore cannot
+  briefly render the retained full-screen backdrop at its source-card endpoint.
+- A completed session stays locked until the UI thread parks active progress at
+  `0` and acknowledges the idle baseline. Consecutive opens and closes therefore
+  mount at their source frame, and a prearmed dismiss remains the only writer
+  that can activate the next interactive clock.
+- Destination controls, body content, and backgrounds no longer appear in a
+  final-frame swap or disappear before close motion; they crossfade as the
+  residual scene behind the shared card.
+
 ## [4.0.0-rc.6] - 2026-07-14
 
 ### Added

@@ -44,27 +44,44 @@ describe("package boundary", () => {
     expect(manifest.exports["./package.json"]).toBe("./package.json");
   });
 
-  it("releases coordinator ownership before publishing the idle render", () => {
+  it("parks the UI clock before releasing ownership and publishing idle", () => {
     const provider = readFileSync(
       "src/native-stack/SharedTransitionProvider.tsx",
       "utf8"
     );
-    const completeBoundary = provider.slice(
-      provider.indexOf('session?.phase !== "complete"'),
+    const resetWorklet = provider.slice(
+      provider.indexOf("function resetProgressForIdle"),
+      provider.indexOf("function TransitionOverlay")
+    );
+    const acknowledgement = provider.slice(
+      provider.indexOf("const acknowledgeIdleProgressReset"),
+      provider.indexOf("const scheduleIdleProgressReset")
+    );
+    const completion = provider.slice(
+      provider.indexOf('if (session?.phase !== "complete") return;'),
       provider.indexOf(
-        "React.useEffect(() => {\n    if (!session) idleCallbacks.flush"
+        'session?.phase !== "complete" ||',
+        provider.indexOf('if (session?.phase !== "complete") return;')
       )
     );
 
-    expect(completeBoundary.indexOf("locked.current = false")).toBeGreaterThan(
+    expect(resetWorklet.indexOf("progress.value = 0")).toBeGreaterThan(-1);
+    expect(
+      resetWorklet.indexOf("runOnJS(acknowledge)(sessionId)")
+    ).toBeGreaterThan(resetWorklet.indexOf("progress.value = 0"));
+    expect(acknowledgement).toContain('completed.phase !== "complete"');
+    expect(acknowledgement.indexOf("locked.current = false")).toBeGreaterThan(
       -1
     );
+    expect(acknowledgement.indexOf('dispatch({ type: "clear"')).toBeGreaterThan(
+      acknowledgement.indexOf("locked.current = false")
+    );
     expect(
-      completeBoundary.indexOf('dispatch({ type: "clear"')
-    ).toBeGreaterThan(completeBoundary.indexOf("locked.current = false"));
-    expect(
-      completeBoundary.indexOf("registry.current?.snapshot(session.fromRoute)")
-    ).toBeLessThan(completeBoundary.indexOf("locked.current = false"));
+      acknowledgement.indexOf("registry.current?.snapshot(completed.fromRoute)")
+    ).toBeLessThan(acknowledgement.indexOf("locked.current = false"));
+    expect(completion).toContain("scheduleIdleProgressReset(session.id)");
+    expect(completion).not.toContain("locked.current = false");
+    expect(completion).not.toContain('dispatch({ type: "clear"');
   });
 
   it("keeps native-stack transitions in the mounted Fabric surface", () => {
@@ -81,17 +98,17 @@ describe("package boundary", () => {
 
   it("requires the exact Fabric primitive protocol without claiming native-stack", () => {
     expect(manifest.peerDependencies["@hwhh/react-native-shared-element"]).toBe(
-      "0.9.0-rc0-fabric.6"
+      "0.9.0-rc0-fabric.7"
     );
     expect(manifest.devDependencies["@hwhh/react-native-shared-element"]).toBe(
-      "0.9.0-rc0-fabric.6"
+      "0.9.0-rc0-fabric.7"
     );
     expect(manifest.name).toBe("@hwhh/react-navigation-shared-element");
     expect(manifest.publishConfig).toEqual({
       access: "restricted",
       registry: "https://npm.pkg.github.com",
     });
-    expect(manifest.version).toBe("4.0.0-rc.6");
+    expect(manifest.version).toBe("4.0.0-rc.8");
     expect(manifest.repository.url).toContain(
       "hwhh/react-navigation-shared-element"
     );
@@ -169,8 +186,8 @@ describe("package boundary", () => {
     expect(manifest.files).toEqual([
       "src/*.ts",
       "src/*.tsx",
-      "src/native-stack/",
-      "src/utils/",
+      "src/native-stack/**/*",
+      "src/utils/**/*",
       "build/",
       "docs/",
     ]);

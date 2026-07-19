@@ -1,7 +1,17 @@
 import {
+  activatePrearmedDismissProgress,
   dismissProgress,
+  dismissProgressFromBaseline,
   shouldCommitDismiss,
 } from "../native-stack/dismissGesture";
+
+jest.mock("react-native-reanimated", () => ({
+  cancelAnimation: jest.fn(),
+  Easing: { bezier: jest.fn(() => "curve") },
+  runOnJS: (callback: (...args: unknown[]) => unknown) => callback,
+  withSpring: jest.fn((value: number) => value),
+  withTiming: jest.fn((value: number) => value),
+}));
 
 describe("interactive card dismissal policy", () => {
   it.each([
@@ -29,4 +39,53 @@ describe("interactive card dismissal policy", () => {
     expect(dismissProgress(100, 0)).toBe(0);
     expect(dismissProgress(100, Number.POSITIVE_INFINITY)).toBe(0);
   });
+
+  it("starts visible progress from the interactive-ready translation", () => {
+    expect(dismissProgressFromBaseline(320, 320, 800)).toBe(0);
+    expect(dismissProgressFromBaseline(360, 320, 800)).toBe(0.05);
+    expect(dismissProgressFromBaseline(280, 320, 800)).toBe(0);
+  });
+
+  it("publishes the full accumulated drag for an idle-prearmed capture", () => {
+    const gestureProgress = { value: 0.4 };
+    const baseline = { value: 320 };
+    const progress = { value: 0 };
+    const ready = { value: 0 };
+    const settled = { value: 0 };
+
+    activatePrearmedDismissProgress(
+      gestureProgress,
+      baseline,
+      progress,
+      ready,
+      settled
+    );
+
+    expect(baseline.value).toBe(0);
+    expect(progress.value).toBe(0.4);
+    expect(ready.value).toBe(1);
+  });
+
+  it.each([0, 1])(
+    "does not overwrite terminal progress %p when activation reaches UI late",
+    (terminalProgress) => {
+      const gestureProgress = { value: 0.4 };
+      const baseline = { value: 320 };
+      const progress = { value: terminalProgress };
+      const ready = { value: 0 };
+      const settled = { value: 1 };
+
+      activatePrearmedDismissProgress(
+        gestureProgress,
+        baseline,
+        progress,
+        ready,
+        settled
+      );
+
+      expect(baseline.value).toBe(0);
+      expect(progress.value).toBe(terminalProgress);
+      expect(ready.value).toBe(0);
+    }
+  );
 });

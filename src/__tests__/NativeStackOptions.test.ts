@@ -22,6 +22,7 @@ describe("native-stack route options", () => {
     });
     expect(coordinatedSharedTransitionNativeStackOptions).toEqual({
       animation: "none",
+      contentStyle: { backgroundColor: "transparent" },
       gestureEnabled: false,
       headerShown: false,
       presentation: "card",
@@ -29,5 +30,10 @@ describe("native-stack route options", () => {
     expect(Object.isFrozen(coordinatedSharedTransitionNativeStackOptions)).toBe(
       true
     );
+    expect(
+      Object.isFrozen(
+        coordinatedSharedTransitionNativeStackOptions.contentStyle
+      )
+    ).toBe(true);
   });
 });

@@ -12,18 +12,30 @@ import type {
   SharedElementEndpoint,
 } from "../native-stack/types";
 
-function node(handle: number): ExactSharedElementNode {
+type CaptureMode = NonNullable<ExactSharedElementNode["captureMode"]>;
+
+function node(
+  handle: number,
+  captureMode: CaptureMode = "default"
+): ExactSharedElementNode {
   return {
     ref: {},
     nodeHandle: handle,
     surfaceId: 3,
     mountGeneration: 1,
     isParent: true,
+    captureMode,
   };
 }
 
-function endpoint(handle: number): SharedElementEndpoint {
-  return { node: node(handle), ancestor: node(handle + 1_000) };
+function endpoint(
+  handle: number,
+  captureMode: CaptureMode = "default"
+): SharedElementEndpoint {
+  return {
+    node: node(handle, captureMode),
+    ancestor: node(handle + 1_000),
+  };
 }
 
 function opening(
@@ -31,7 +43,8 @@ function opening(
     { id: "surface", layer: "surface" },
     "title",
     "avatar",
-  ])
+  ]),
+  sourceCaptureModes: ReadonlyMap<string, CaptureMode> = new Map()
 ) {
   return createSharedTransitionSession({
     id: 4,
@@ -43,7 +56,10 @@ function opening(
     motion: "timing",
     elements,
     sources: new Map(
-      elements.map((element, index) => [element.id, endpoint(index + 1)])
+      elements.map((element, index) => [
+        element.id,
+        endpoint(index + 1, sourceCaptureModes.get(element.id)),
+      ])
     ),
     destinations: new Map(elements.map((element) => [element.id, null])),
     backdrop: endpoint(90),
@@ -72,7 +88,8 @@ const renderedIds = (session: SharedTransitionSession) =>
 
 function withDestinations(
   session: SharedTransitionSession,
-  capturedIds: readonly string[]
+  capturedIds: readonly string[],
+  captureModes: ReadonlyMap<string, CaptureMode> = new Map()
 ): SharedTransitionSession {
   return {
     ...session,
@@ -83,7 +100,7 @@ function withDestinations(
         ? element
         : {
             ...element,
-            end: endpoint(200 + index * 2),
+            end: endpoint(200 + index * 2, captureModes.get(element.config.id)),
             endReady: capturedIds.includes(element.config.id),
           }
     ),
@@ -127,6 +144,12 @@ describe("native-stack transition render selection", () => {
     expect(renderedIds(session)).toEqual(["surface"]);
   });
 
+  it("captures a pixel-free chrome surface alongside foreground sources", () => {
+    const session = opening(undefined, new Map([["surface", "chrome"]]));
+
+    expect(renderedIds(session)).toEqual(["surface", "title", "avatar"]);
+  });
+
   it("withholds a nested surface END until every foreground END is captured", () => {
     const waiting = withDestinations(
       withCapturedSources(
@@ -160,6 +183,23 @@ describe("native-stack transition render selection", () => {
       selectTransitionElementsForRender(foregroundCaptured, []).find(
         (element) => element.config.id === "surface"
       )?.end
+    ).not.toBeNull();
+  });
+
+  it("does not withhold a pixel-free chrome surface destination", () => {
+    const waiting = withDestinations(
+      withCapturedSources(
+        opening(undefined, new Map([["surface", "chrome"]])),
+        ["surface", "title", "avatar"],
+        "source-ready"
+      ),
+      [],
+      new Map([["surface", "chrome"]])
+    );
+
+    const initial = selectTransitionElementsForRender(waiting, []);
+    expect(
+      initial.find((element) => element.config.id === "surface")?.end
     ).not.toBeNull();
   });
 
@@ -206,6 +246,8 @@ describe("native-stack transition render selection", () => {
       navigation: "deferred",
       elements: opened.elements.map((element) => ({
         ...element,
+        end:
+          element.kind === "backdrop" ? endpoint(90, "hierarchy") : element.end,
         startReady: false,
         endReady: false,
         ready: false,
@@ -215,12 +257,14 @@ describe("native-stack transition render selection", () => {
     const initial = selectTransitionElementsForRender(rearming, []);
     const surface = initial.find((element) => element.config.id === "surface")!;
     const title = initial.find((element) => element.config.id === "title")!;
+    const backdrop = initial.find((element) => element.kind === "backdrop")!;
 
     // Removing END would invalidate native's retained START as a different
     // endpoint set, leaving an offscreen source impossible to recapture.
     expect(surface.end).not.toBeNull();
     expect(isTransitionElementCaptureActive(rearming, surface)).toBe(false);
     expect(isTransitionElementCaptureActive(rearming, title)).toBe(true);
+    expect(isTransitionElementCaptureActive(rearming, backdrop)).toBe(false);
 
     const foregroundReady: SharedTransitionSession = {
       ...rearming,
@@ -238,6 +282,62 @@ describe("native-stack transition render selection", () => {
     expect(
       isTransitionElementCaptureActive(foregroundReady, readySurface)
     ).toBe(true);
+    expect(isTransitionElementCaptureActive(foregroundReady, backdrop)).toBe(
+      false
+    );
+
+    const ordinaryReady: SharedTransitionSession = {
+      ...foregroundReady,
+      elements: foregroundReady.elements.map((element) =>
+        element.kind === "element"
+          ? {
+              ...element,
+              startReady: true,
+              endReady: true,
+              ready: true,
+            }
+          : element
+      ),
+    };
+    const readyBackdrop = selectTransitionElementsForRender(
+      ordinaryReady,
+      []
+    ).find((element) => element.kind === "backdrop")!;
+    expect(isTransitionElementCaptureActive(ordinaryReady, readyBackdrop)).toBe(
+      true
+    );
+  });
+
+  it("rearms a retained chrome surface alongside foreground destinations", () => {
+    const captureModes = new Map<string, CaptureMode>([["surface", "chrome"]]);
+    const opened = withDestinations(
+      withCapturedSources(
+        opening(undefined, captureModes),
+        ["surface", "title", "avatar"],
+        "source-ready"
+      ),
+      ["surface", "title", "avatar"],
+      captureModes
+    );
+    const rearming: SharedTransitionSession = {
+      ...opened,
+      retained: true,
+      direction: "close",
+      phase: "rearming",
+      navigation: "deferred",
+      elements: opened.elements.map((element) => ({
+        ...element,
+        startReady: false,
+        endReady: false,
+        ready: false,
+      })),
+    };
+
+    const surface = selectTransitionElementsForRender(rearming, []).find(
+      (element) => element.config.id === "surface"
+    )!;
+
+    expect(isTransitionElementCaptureActive(rearming, surface)).toBe(true);
   });
 
   it("renders every dormant retained host in composition order", () => {

@@ -1,4 +1,13 @@
+import {
+  cancelAnimation,
+  runOnJS,
+  type ReduceMotion,
+  type SharedValue,
+} from "react-native-reanimated";
+
+import { createProgressAnimation } from "./motion";
 import { unitProgress } from "./progress";
+import type { SharedTransitionMotion } from "./types";
 
 const DISMISS_PROGRESS_THRESHOLD = 0.35;
 const DISMISS_VELOCITY_THRESHOLD = 850;
@@ -13,6 +22,102 @@ export function dismissProgress(translationY: number, distance: number) {
     return 0;
   }
   return unitProgress(translationY / distance);
+}
+
+export function dismissProgressFromBaseline(
+  translationY: number,
+  baselineTranslationY: number,
+  distance: number
+) {
+  "worklet";
+  if (!Number.isFinite(baselineTranslationY)) return 0;
+  return dismissProgress(
+    translationY - Math.max(0, baselineTranslationY),
+    distance
+  );
+}
+
+export function anchorInteractiveDismissProgress(
+  translationY: SharedValue<number>,
+  baselineTranslationY: SharedValue<number>,
+  progress: SharedValue<number>,
+  interactiveReady: SharedValue<number>
+) {
+  "worklet";
+  baselineTranslationY.value = Number.isFinite(translationY.value)
+    ? Math.max(0, translationY.value)
+    : 0;
+  progress.value = 0;
+  // Publish readiness last so an update can never observe the old baseline.
+  interactiveReady.value = 1;
+}
+
+/**
+ * Publishes an already-parked retained capture to the gesture clock. Unlike a
+ * late capture, no translation is discarded: the first overlay commit renders
+ * at the finger's current normalized position.
+ */
+export function activatePrearmedDismissProgress(
+  gestureProgress: SharedValue<number>,
+  baselineTranslationY: SharedValue<number>,
+  progress: SharedValue<number>,
+  interactiveReady: SharedValue<number>,
+  gestureSettled: SharedValue<number>
+) {
+  "worklet";
+  baselineTranslationY.value = 0;
+  if (gestureSettled.value !== 0) {
+    // A delayed begin must not replace an already-running finger-up settle
+    // with the last drag sample.
+    interactiveReady.value = 0;
+    return;
+  }
+  progress.value = unitProgress(gestureProgress.value);
+  // Publish readiness last so updates cannot observe an old progress value.
+  interactiveReady.value = 1;
+}
+
+/**
+ * Transfers the gesture clock into its terminal animation without crossing the
+ * JS runtime. The JS callback advances coordinator ownership only after native
+ * progress has already started settling.
+ */
+export function settleInteractiveDismissProgress(
+  gestureProgress: SharedValue<number>,
+  progress: SharedValue<number>,
+  interactiveReady: SharedValue<number>,
+  commit: boolean,
+  velocity: number,
+  motion: SharedTransitionMotion,
+  duration: number,
+  reduceMotion: ReduceMotion,
+  onComplete: (commit: boolean) => void
+) {
+  "worklet";
+  const current = unitProgress(
+    interactiveReady.value === 1 ? progress.value : gestureProgress.value
+  );
+  interactiveReady.value = 0;
+  cancelAnimation(progress);
+  progress.value = current;
+  const remaining = commit ? 1 - current : current;
+  const settleDuration = Math.max(
+    120,
+    Math.round(
+      (Number.isFinite(duration) ? Math.max(0, duration) : 0) * remaining
+    )
+  );
+  progress.value = createProgressAnimation({
+    motion,
+    duration: settleDuration,
+    target: commit ? 1 : 0,
+    velocity,
+    reduceMotion,
+    onComplete: (finished) => {
+      "worklet";
+      if (finished) runOnJS(onComplete)(commit);
+    },
+  });
 }
 
 export function shouldCommitDismiss(progress: number, velocityY: number) {
