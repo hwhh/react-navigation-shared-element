@@ -29,9 +29,16 @@ export function SharedTransitionScene({
   const role = sceneRole(routeKey);
   const motionStyle = useAnimatedStyle(() => {
     "worklet";
-    const position = unitProgress(progress.value);
-    if (role === "entering") return { opacity: position };
-    if (role === "exiting") return { opacity: 1 - position };
+    // Read progress only inside the animated roles: a mapper re-runs per
+    // frame only for shared values it actually read, so background/null
+    // scenes (the common case — the backdrop forces both active routes to
+    // "background") stop costing a worklet evaluation on every flight frame.
+    if (role === "entering") {
+      return { opacity: unitProgress(progress.value) };
+    }
+    if (role === "exiting") {
+      return { opacity: 1 - unitProgress(progress.value) };
+    }
     return { opacity: 1 };
   }, [role]);
   const owner = React.useRef<RegistrationOwner>({});
