@@ -802,6 +802,95 @@ describe("retained interactive card lifecycle", () => {
     act(() => tree.unmount());
   });
 
+  it("re-arms the dismiss gesture for a second drag after a cancelled first", async () => {
+    const { close, transitionIds, tree } = await createPrearmedGestureFixture();
+
+    // First drag: activate, release below the commit threshold -> cancel.
+    // onFinalize always follows onEnd in RNGH; it is what clears the
+    // activation latch for the next gesture.
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 260 }] },
+        { activate: jest.fn(), fail: jest.fn() }
+      );
+      mockPanHandlers.onEnd?.({ velocityY: 0 });
+      mockPanHandlers.onFinalize?.();
+    });
+    expect(coordinator!.phase).toBe("restoring");
+    for (const transitionId of transitionIds) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("idle");
+
+    // Second drag must activate again: the first drag's activation latch must
+    // not outlive its finalize (a permanent latch makes dismiss single-use).
+    const secondActivate = jest.fn();
+    const secondFail = jest.fn();
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 120, absoluteY: 140 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 120, absoluteY: 460 }] },
+        { activate: secondActivate, fail: secondFail }
+      );
+    });
+    expect(secondFail).not.toHaveBeenCalled();
+    expect(secondActivate).toHaveBeenCalledTimes(1);
+    expect(coordinator!.phase).toBe("interacting");
+    expect(coordinator!.gestureProgress.value).toBe(0.4);
+
+    act(() => {
+      mockPanHandlers.onEnd?.({ velocityY: 0 });
+      mockPanHandlers.onFinalize?.();
+    });
+    expect(close).toHaveBeenCalledTimes(1);
+
+    act(() => tree.unmount());
+  });
+
+  it("keeps a live drag alive through lateral finger drift and reverse motion", async () => {
+    const { tree } = await createPrearmedGestureFixture();
+    const fail = jest.fn();
+
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 300 }] },
+        { activate: jest.fn(), fail }
+      );
+    });
+    expect(coordinator!.phase).toBe("interacting");
+
+    // Post-activation, the direction heuristics must not police the live
+    // drag: an arcing thumb (lateral drift) or a pull back above the origin
+    // previously hit the pre-activation fail branches and snapped the card
+    // back mid-touch.
+    act(() => {
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 350, absoluteY: 320 }] },
+        { activate: jest.fn(), fail }
+      );
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 60 }] },
+        { activate: jest.fn(), fail }
+      );
+    });
+    expect(fail).not.toHaveBeenCalled();
+
+    act(() => tree.unmount());
+  });
+
   it("does not leak the package gesture terminal guard into public interactive callers", async () => {
     const { closeRequest, transitionIds, tree } =
       await createPrearmedGestureFixture();

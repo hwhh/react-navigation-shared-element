@@ -20,10 +20,14 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
   finger's release velocity carries into the terminal animation. The session's
   configured `motion` still shapes automatic flights; previously a `timing`
   session discarded velocity at finger-up, producing a visible speed kink.
-- The legacy JS-stack binding tracks focus by route *key* on the focused path
-  instead of by route *name*. Stacks that push the same screen type repeatedly
-  no longer corrupt focus tracking on pop, and scenes hosting a nested
-  navigator now recognize focus of their descendants.
+- The legacy JS-stack binding tracks focus by route *key* instead of route
+  *name*. Stacks that push the same screen type repeatedly no longer corrupt
+  focus tracking on pop.
+- Scene opacity mappers for background/idle scenes no longer capture the
+  progress shared value, so Reanimated stops evaluating them on every flight
+  frame.
+- The animating-phase watchdog budgets for the spring settling envelope on
+  interactive sessions (whose releases always settle with the spring).
 
 ## [4.0.0-rc.8] - 2026-07-16
 

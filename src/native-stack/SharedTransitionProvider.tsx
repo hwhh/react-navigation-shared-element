@@ -1354,8 +1354,10 @@ export function SharedTransitionProvider({
         .manualActivation(true)
         .onTouchesDown((event) => {
           "worklet";
-          // An active drag owns the gesture state: a second finger must not
-          // re-seed the start point or clear the activation latch mid-drag.
+          // A LIVE drag owns the gesture state: a second finger must not
+          // re-seed the start point mid-drag. The latch is cleared in
+          // onFinalize (which runs after every gesture lifecycle), so a
+          // touch-down that still sees it set belongs to the active drag.
           if (gestureActivated.value === 1) return;
           const touch = event.allTouches[0];
           if (!touch) return;
@@ -1371,16 +1373,15 @@ export function SharedTransitionProvider({
         })
         .onTouchesMove((event, stateManager) => {
           "worklet";
-          // Availability only gates STARTING a drag. Once activated, begin()
-          // locks the session and consumes the capsule, which recomputes
-          // canBeginInteractive() to false and zeroes these flags on the next
-          // commit — failing the latch here would kill the live drag the user
-          // is still holding. Termination of an active drag belongs to
-          // onEnd/onFinalize and the session failure path, never this latch.
-          if (
-            gestureActivated.value === 0 &&
-            (gestureAvailable.value !== 1 || gestureCaptureReady.value !== 1)
-          ) {
+          // Everything below decides whether a drag may START. Once the pan
+          // is activated, geometry belongs to onUpdate and termination to
+          // onEnd/onFinalize and the session failure path — neither the
+          // availability latch (begin() locks the session and zeroes the
+          // flags on the next commit) nor the direction/scroll heuristics
+          // (designed to disambiguate activation) may fail the live drag the
+          // user is still holding.
+          if (gestureActivated.value !== 0) return;
+          if (gestureAvailable.value !== 1 || gestureCaptureReady.value !== 1) {
             stateManager.fail();
             return;
           }
@@ -1392,7 +1393,6 @@ export function SharedTransitionProvider({
             if ((dismissScrollOffset?.value ?? 0) > 0.5) {
               stateManager.fail();
             } else {
-              if (gestureActivated.value !== 0) return;
               const translation = Math.max(0, deltaY);
               gestureTranslationY.value = translation;
               gestureProgress.value = dismissProgress(
@@ -1449,7 +1449,13 @@ export function SharedTransitionProvider({
         })
         .onFinalize(() => {
           "worklet";
-          if (gestureActivated.value === 0 || gestureSettled.value !== 0) {
+          // onFinalize runs after EVERY gesture lifecycle (end, fail, cancel).
+          // Clearing the activation latch here — and only here — is what lets
+          // the next touch-down re-seed the gesture; the touch-down guard
+          // relies on it.
+          const wasActivated = gestureActivated.value;
+          gestureActivated.value = 0;
+          if (wasActivated === 0 || gestureSettled.value !== 0) {
             return;
           }
           gestureSettled.value = 1;
@@ -1579,8 +1585,13 @@ export function SharedTransitionProvider({
     }
     const delay =
       phase === "animating"
-        ? motionDurationUpperBound(sessionMotion, duration) +
-          ANIMATION_DEADLINE_SLACK
+        ? motionDurationUpperBound(
+            // Interactive releases always settle with the spring regardless
+            // of the session's configured motion; the watchdog must budget
+            // for the spring's longer settling envelope.
+            session.interaction === "interactive" ? "spring" : sessionMotion,
+            duration
+          ) + ANIMATION_DEADLINE_SLACK
         : positiveDeadline(phaseTimeoutMs, DEFAULT_PHASE_TIMEOUT);
     const timeout = setTimeout(() => {
       dispatch({
