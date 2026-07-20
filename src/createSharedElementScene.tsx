@@ -36,13 +36,20 @@ function isValidNavigationState(
   return "index" in state && "routes" in state;
 }
 
-// Gets the current screen from navigation state
-function getActiveRoute(state: NavigationState): Route<any> {
+// Whether the route KEY lies on the focused path of the navigation state.
+// Keys, not names: two stacked instances of the same screen share a name, and
+// name comparison makes both accept every focus event, corrupting the
+// renderer's focus tracking on pop. Walking the whole focused path (instead of
+// only the leaf) also lets a scene that hosts a nested navigator recognize
+// focus of its descendants.
+function isRouteOnActivePath(state: NavigationState, key: string): boolean {
   const route = state.routes[state.index];
+  if (!route) return false;
+  if (route.key === key) return true;
   const routeState = route.state as Partial<NavigationState>;
   return route.state && isValidNavigationState(routeState)
-    ? getActiveRoute(routeState) // Dive into nested navigators
-    : route;
+    ? isRouteOnActivePath(routeState, key)
+    : false;
 }
 
 function isActiveRoute(
@@ -50,8 +57,7 @@ function isActiveRoute(
   route: Route<any>
 ): boolean {
   const state = navigation.getState() as NavigationState;
-  const activeRoute = getActiveRoute(state);
-  return route.name === activeRoute.name;
+  return isRouteOnActivePath(state, route.key);
 }
 
 function createSharedElementScene(

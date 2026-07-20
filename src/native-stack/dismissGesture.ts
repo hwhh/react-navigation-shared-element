@@ -7,7 +7,6 @@ import {
 
 import { createProgressAnimation } from "./motion";
 import { unitProgress } from "./progress";
-import type { SharedTransitionMotion } from "./types";
 
 const DISMISS_PROGRESS_THRESHOLD = 0.35;
 const DISMISS_VELOCITY_THRESHOLD = 850;
@@ -88,7 +87,6 @@ export function settleInteractiveDismissProgress(
   interactiveReady: SharedValue<number>,
   commit: boolean,
   velocity: number,
-  motion: SharedTransitionMotion,
   duration: number,
   reduceMotion: ReduceMotion,
   onComplete: (commit: boolean) => void
@@ -107,8 +105,12 @@ export function settleInteractiveDismissProgress(
       (Number.isFinite(duration) ? Math.max(0, duration) : 0) * remaining
     )
   );
+  // A release must inherit the finger's velocity or the motion visibly kinks
+  // at hand-off. withTiming cannot take an initial velocity, so settles always
+  // use the bounded spring; the session's configured motion still shapes
+  // automatic (non-interactive) flights.
   progress.value = createProgressAnimation({
-    motion,
+    motion: "spring",
     duration: settleDuration,
     target: commit ? 1 : 0,
     velocity,

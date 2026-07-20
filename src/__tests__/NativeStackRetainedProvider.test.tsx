@@ -674,6 +674,54 @@ describe("retained interactive card lifecycle", () => {
     act(() => tree.unmount());
   });
 
+  it("keeps the active drag alive after the session commit revokes availability", async () => {
+    const { close, tree } = await createPrearmedGestureFixture();
+    const fail = jest.fn();
+    const activate = jest.fn();
+
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 420 }] },
+        { activate, fail }
+      );
+    });
+    expect(activate).toHaveBeenCalledTimes(1);
+    expect(coordinator!.phase).toBe("interacting");
+
+    // begin() has locked the session and consumed the capsule, so the commit
+    // above recomputed canBeginInteractive() to false and zeroed the
+    // availability flags. RNGH keeps delivering touch events for the active
+    // pan — they must not fail the gesture mid-drag.
+    act(() => {
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 460 }] },
+        { activate, fail }
+      );
+    });
+    expect(fail).not.toHaveBeenCalled();
+
+    // A second finger joining mid-drag must not re-seed the start point or
+    // clear the activation latch.
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 300, absoluteY: 500 }],
+      });
+      mockPanHandlers.onUpdate?.({ translationY: 360 });
+    });
+    expect(coordinator!.gestureProgress.value).toBe(0.45);
+
+    act(() => {
+      mockPanHandlers.onEnd?.({ velocityY: 0 });
+    });
+    expect(fail).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
+
+    act(() => tree.unmount());
+  });
+
   it.each([
     ["commits", 320, 1, "committing-navigation"],
     ["cancels", 160, 0, "restoring"],

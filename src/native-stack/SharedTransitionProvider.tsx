@@ -373,7 +373,6 @@ export function SharedTransitionProvider({
   const gestureCaptureReady = useSharedValue(0);
   const gestureDistance = useSharedValue(1);
   const gestureSettleDuration = useSharedValue(520);
-  const gestureSettleMotion = useSharedValue<SharedTransitionMotion>(motion);
   const gestureSettleReduceMotion = useSharedValue(
     reanimatedReduceMotion(reducedMotion)
   );
@@ -1126,7 +1125,6 @@ export function SharedTransitionProvider({
         interactiveReady,
         pending.commit,
         pending.velocity,
-        currentSession.motion,
         currentSession.duration,
         reanimatedReduceMotion(reducedMotion),
         completeInteractiveSettlement
@@ -1313,8 +1311,6 @@ export function SharedTransitionProvider({
       activeInteractiveSession && session
         ? session.duration
         : dismissTransitionDuration ?? 520;
-    gestureSettleMotion.value =
-      activeInteractiveSession && session ? session.motion : motion;
     gestureSettleReduceMotion.value = reanimatedReduceMotion(reducedMotion);
     if (validDismissDistance) {
       gestureDistance.value = dismissDistance;
@@ -1331,9 +1327,7 @@ export function SharedTransitionProvider({
     gestureCaptureReady,
     gestureDistance,
     gestureSettleDuration,
-    gestureSettleMotion,
     gestureSettleReduceMotion,
-    motion,
     reducedMotion,
     session,
     validDismissDistance,
@@ -1360,6 +1354,9 @@ export function SharedTransitionProvider({
         .manualActivation(true)
         .onTouchesDown((event) => {
           "worklet";
+          // An active drag owns the gesture state: a second finger must not
+          // re-seed the start point or clear the activation latch mid-drag.
+          if (gestureActivated.value === 1) return;
           const touch = event.allTouches[0];
           if (!touch) return;
           gestureStartX.value = touch.absoluteX;
@@ -1374,7 +1371,16 @@ export function SharedTransitionProvider({
         })
         .onTouchesMove((event, stateManager) => {
           "worklet";
-          if (gestureAvailable.value !== 1 || gestureCaptureReady.value !== 1) {
+          // Availability only gates STARTING a drag. Once activated, begin()
+          // locks the session and consumes the capsule, which recomputes
+          // canBeginInteractive() to false and zeroes these flags on the next
+          // commit — failing the latch here would kill the live drag the user
+          // is still holding. Termination of an active drag belongs to
+          // onEnd/onFinalize and the session failure path, never this latch.
+          if (
+            gestureActivated.value === 0 &&
+            (gestureAvailable.value !== 1 || gestureCaptureReady.value !== 1)
+          ) {
             stateManager.fail();
             return;
           }
@@ -1436,7 +1442,6 @@ export function SharedTransitionProvider({
             interactiveReady,
             commit,
             velocity,
-            gestureSettleMotion.value,
             gestureSettleDuration.value,
             gestureSettleReduceMotion.value,
             completeInteractiveSettlement
@@ -1459,7 +1464,6 @@ export function SharedTransitionProvider({
             interactiveReady,
             false,
             0,
-            gestureSettleMotion.value,
             gestureSettleDuration.value,
             gestureSettleReduceMotion.value,
             completeInteractiveSettlement
@@ -1478,7 +1482,6 @@ export function SharedTransitionProvider({
       gestureProgress,
       gestureReleaseVelocity,
       gestureSettleDuration,
-      gestureSettleMotion,
       gestureSettleReduceMotion,
       gestureSettled,
       gestureStartX,
