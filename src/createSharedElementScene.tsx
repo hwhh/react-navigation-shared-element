@@ -30,28 +30,18 @@ type PropsType = {
   route: SharedElementRoute;
 };
 
-function isValidNavigationState(
-  state: Partial<NavigationState>
-): state is NavigationState {
-  return "index" in state && "routes" in state;
-}
-
-// Gets the current screen from navigation state
-function getActiveRoute(state: NavigationState): Route<any> {
-  const route = state.routes[state.index];
-  const routeState = route.state as Partial<NavigationState>;
-  return route.state && isValidNavigationState(routeState)
-    ? getActiveRoute(routeState) // Dive into nested navigators
-    : route;
-}
-
+// Compare route KEYS, not names: two stacked instances of the same screen
+// share a name, and name comparison made both accept every focus event,
+// corrupting the renderer's focus tracking on pop. `navigation.getState()`
+// is the state of the navigator that owns `route`, so the route is focused
+// exactly when it is that state's focused entry — keys are unique, no
+// descent into nested navigators is possible from here.
 function isActiveRoute(
   navigation: StackNavigationProp<any>,
   route: Route<any>
 ): boolean {
   const state = navigation.getState() as NavigationState;
-  const activeRoute = getActiveRoute(state);
-  return route.name === activeRoute.name;
+  return state.routes[state.index]?.key === route.key;
 }
 
 function createSharedElementScene(

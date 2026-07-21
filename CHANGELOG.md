@@ -5,6 +5,30 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 `4.0.0-rc.1` section are inherited from upstream
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element).
 
+## [Unreleased]
+
+### Fixed
+
+- The dismiss pan no longer fails itself one commit after activation. Gesture
+  availability now only gates *starting* a drag: once the pan has activated,
+  `begin()` locking the session (which recomputes `canBeginInteractive()` to
+  false and zeroes the availability flags) can no longer fail the live gesture,
+  so deliberate slow drags survive instead of snapping back mid-touch.
+- A second finger touching down mid-drag no longer re-seeds the gesture start
+  point or clears the activation latch.
+- Interactive dismiss releases always settle with the bounded spring so the
+  finger's release velocity carries into the terminal animation. The session's
+  configured `motion` still shapes automatic flights; previously a `timing`
+  session discarded velocity at finger-up, producing a visible speed kink.
+- The legacy JS-stack binding tracks focus by route *key* instead of route
+  *name*. Stacks that push the same screen type repeatedly no longer corrupt
+  focus tracking on pop.
+- Scene opacity mappers for background/idle scenes no longer capture the
+  progress shared value, so Reanimated stops evaluating them on every flight
+  frame.
+- The animating-phase watchdog budgets for the spring settling envelope on
+  interactive sessions (whose releases always settle with the spring).
+
 ## [4.0.0-rc.8] - 2026-07-16
 
 ### Fixed

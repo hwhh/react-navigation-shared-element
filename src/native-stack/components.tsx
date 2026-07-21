@@ -27,13 +27,30 @@ export function SharedTransitionScene({
 }: SharedTransitionSceneProps) {
   const { progress, registerScene, sceneRole } = useCoordinator();
   const role = sceneRole(routeKey);
-  const motionStyle = useAnimatedStyle(() => {
-    "worklet";
-    const position = unitProgress(progress.value);
-    if (role === "entering") return { opacity: position };
-    if (role === "exiting") return { opacity: 1 - position };
-    return { opacity: 1 };
-  }, [role]);
+  // Reanimated subscribes a mapper to every shared value in its CLOSURE
+  // (extracted statically), not to values a run happens to read — so skipping
+  // the per-frame evaluation for constant roles requires a worklet whose
+  // closure does not mention progress at all. Three distinct worklets, chosen
+  // by role: background/null scenes (the common case — the backdrop forces
+  // both active routes to "background") register the static one and stop
+  // paying a worklet evaluation on every flight frame.
+  const motionStyle = useAnimatedStyle(
+    role === "entering"
+      ? () => {
+          "worklet";
+          return { opacity: unitProgress(progress.value) };
+        }
+      : role === "exiting"
+      ? () => {
+          "worklet";
+          return { opacity: 1 - unitProgress(progress.value) };
+        }
+      : () => {
+          "worklet";
+          return { opacity: 1 };
+        },
+    [role]
+  );
   const owner = React.useRef<RegistrationOwner>({});
   const latestNode = React.useRef<SharedElementNode | null>(null);
   const onNode = React.useCallback(

@@ -110,7 +110,6 @@ describe("native-stack motion policy", () => {
         ready,
         true,
         0,
-        "timing",
         520,
         policy,
         jest.fn()
@@ -118,7 +117,7 @@ describe("native-stack motion policy", () => {
 
       expect(ready.value).toBe(0);
       expect(progress.value).toBe(1);
-      expect(withTiming).toHaveBeenCalledWith(
+      expect(withSpring).toHaveBeenCalledWith(
         1,
         expect.objectContaining({
           duration: 312,
@@ -128,6 +127,30 @@ describe("native-stack motion policy", () => {
       );
     }
   );
+
+  it("settles a release with the finger's velocity even when the session motion is timing", () => {
+    const gestureProgress = { value: 0.6 };
+    const progress = { value: 0.6 };
+    const ready = { value: 1 };
+
+    settleInteractiveDismissProgress(
+      gestureProgress,
+      progress,
+      ready,
+      true,
+      2.4,
+      520,
+      ReduceMotion.Never,
+      jest.fn()
+    );
+
+    expect(withSpring).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ velocity: 2.4, overshootClamping: true }),
+      expect.any(Function)
+    );
+    expect(withTiming).not.toHaveBeenCalled();
+  });
 
   it.each([
     [Number.NaN, 0],
