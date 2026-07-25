@@ -450,7 +450,14 @@ gives the dwell time of each phase in order, which is how you find a single slow
 `capturing-backdrop` appears **twice** on an open, once per whole-window raster. A non-null `failure` means you are
 looking at the degradation path, not the animation.
 
-Idle prearm sessions are capture maintenance rather than transitions and are never reported.
+`sourceMs` and `destinationMs` are **null on every close**, and on any session that failed before dispatching
+navigation. Only an open dispatches navigation from `source-ready`, where it genuinely splits the pre-roll in two; a
+retained close claims navigation from `committing-navigation`, which is entered *after* the flight, so there is no
+pre-roll there to divide. `totalMs`, `flightMs`, `tailMs` and `phases` are meaningful in both directions.
+
+The report is delivered on a later task than the one that clears the session, so a handler that logs, serializes or
+ships the payload cannot extend the `tailMs` it is reporting. Idle prearm sessions are capture maintenance rather than
+transitions and are never reported.
 
 ## Reduced motion, deadlines, and failures
 

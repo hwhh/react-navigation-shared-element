@@ -1071,6 +1071,146 @@ describe("retained interactive card lifecycle", () => {
     act(() => tree.unmount());
   });
 
+  it("never reports a negative interval for a close", async () => {
+    const timings: SharedTransitionTiming[] = [];
+    const close = jest.fn();
+    let tree: ReactTestRenderer;
+
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider
+          reducedMotion="never"
+          onTiming={(timing) => timings.push(timing)}
+        >
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree!.root);
+    act(() => {
+      coordinator!.registerScene("list", {}, listScene);
+      coordinator!.registerElement("list", "card", {}, listCard);
+    });
+    const detailSceneOwner = {};
+    const { backdropId, cardId } = await completeCardOpen({
+      tree: tree!,
+      fromRoute: "list",
+      toRoute: "detail",
+      sourceCard: listCard,
+      destinationScene: detailScene,
+      destinationCard: detailCard,
+      destinationSceneOwner: detailSceneOwner,
+      destinationCardOwner: {},
+      action: jest.fn(),
+    });
+    // Let the open's deferred report land before isolating the close's.
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    });
+    timings.length = 0;
+
+    act(() => {
+      expect(
+        coordinator!.begin({
+          direction: "close",
+          fromRoute: "detail",
+          toRoute: "list",
+          elements: ["card"],
+          action: close,
+        })
+      ).toBe(true);
+    });
+    // The prearmed clock is deferred a frame, then the retained close waits out
+    // its double-frame `destination-revealed` guard; both fall back to timers.
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 120));
+    });
+    expect(close).toHaveBeenCalledTimes(1);
+    // Only the owner that registered the scene may retire it. `destination-
+    // revealed` waits for the source route to actually unmount, then for its
+    // own two frames, before the session may enter `restoring`.
+    act(() => coordinator!.registerScene("detail", detailSceneOwner, null));
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 120));
+    });
+    for (const transitionId of [backdropId, cardId]) {
+      await lifecycle(
+        transitions(tree!.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(timings).toHaveLength(1);
+    const [timing] = timings;
+    expect(timing.direction).toBe("close");
+    // A retained close claims navigation from `committing-navigation`, which
+    // `finish-motion` enters AFTER the flight. Stamping the dispatch there made
+    // `sourceMs` swallow the whole animation and drove `destinationMs`
+    // negative — a number that reads as a fast pre-roll when there was none.
+    // Only an open's dispatch actually splits a pre-roll, so a close reports
+    // neither rather than reporting a lie.
+    expect(timing.sourceMs).toBeNull();
+    expect(timing.destinationMs).toBeNull();
+    for (const interval of [
+      timing.totalMs,
+      timing.flightMs,
+      timing.tailMs,
+      ...timing.phases.map((entry) => entry.ms),
+    ]) {
+      if (interval != null) expect(interval).toBeGreaterThanOrEqual(0);
+    }
+
+    act(() => tree!.unmount());
+  });
+
+  it("reports timing after the session clears, not on the clear path", async () => {
+    const clearedPhases: string[] = [];
+    let tree: ReactTestRenderer;
+
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider
+          reducedMotion="never"
+          onTiming={() => clearedPhases.push(coordinator!.phase)}
+        >
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree!.root);
+    act(() => {
+      coordinator!.registerScene("list", {}, listScene);
+      coordinator!.registerElement("list", "card", {}, listCard);
+    });
+    await completeCardOpen({
+      tree: tree!,
+      fromRoute: "list",
+      toRoute: "detail",
+      sourceCard: listCard,
+      destinationScene: detailScene,
+      destinationCard: detailCard,
+      destinationSceneOwner: {},
+      destinationCardOwner: {},
+      action: jest.fn(),
+    });
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    });
+
+    // The report is handed to a later task. Emitting it inline would run a
+    // consumer's handler on the line before the clear that releases the input
+    // shield, so a handler that logs or ships the payload would extend the very
+    // tail the payload is reporting.
+    expect(clearedPhases).toEqual(["idle"]);
+
+    act(() => tree!.unmount());
+  });
+
   it("reports one timing record per session, splitting pre-roll from flight", async () => {
     const timings: SharedTransitionTiming[] = [];
     const open = jest.fn();

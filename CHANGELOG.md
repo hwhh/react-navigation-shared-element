@@ -41,6 +41,12 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
   and the failure code when one occurred. It costs nothing when unset — no
   timestamps are taken and no objects are built.
 
+  `sourceMs` and `destinationMs` are null on every close, and on any session
+  that failed before dispatching navigation: only an open dispatches from
+  `source-ready`, where the dispatch genuinely splits the pre-roll. The report
+  is delivered on a later task than the one that clears the session, so a
+  handler cannot extend the `tailMs` it is reporting.
+
   This exists because a stall before motion and a phase timeout are visually
   indistinguishable: both present as dead time followed by the screen simply
   being there, and they have unrelated fixes. Measure before attributing a slow

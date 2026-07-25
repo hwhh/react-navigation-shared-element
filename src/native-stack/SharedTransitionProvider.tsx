@@ -529,7 +529,16 @@ export function SharedTransitionProvider({
 
   const markTimingNavigation = React.useCallback((sessionId: number) => {
     const record = timing.current;
-    if (record?.sessionId === sessionId && record.navigatedAt == null) {
+    // Opens only. An open dispatches navigation from `source-ready`, so the
+    // dispatch genuinely splits its pre-roll in two. A retained close claims
+    // navigation from `committing-navigation`, which `finish-motion` enters
+    // AFTER the flight — stamping there would make `sourceMs` swallow the whole
+    // animation and drive `destinationMs` negative.
+    if (
+      record?.sessionId === sessionId &&
+      record.direction === "open" &&
+      record.navigatedAt == null
+    ) {
       record.navigatedAt = Date.now();
     }
   }, []);
@@ -574,28 +583,35 @@ export function SharedTransitionProvider({
       });
     }
     const { navigatedAt, readyAt, motionEndedAt, startedAt } = record;
-    try {
-      report({
-        sessionId: record.sessionId,
-        direction: record.direction,
-        interaction: record.interaction,
-        prearmed: record.prearmed,
-        totalMs: now - startedAt,
-        sourceMs: navigatedAt == null ? null : navigatedAt - startedAt,
-        destinationMs:
-          navigatedAt == null || readyAt == null ? null : readyAt - navigatedAt,
-        flightMs:
-          readyAt == null || motionEndedAt == null
-            ? null
-            : motionEndedAt - readyAt,
-        tailMs: motionEndedAt == null ? null : now - motionEndedAt,
-        phases: record.phases,
-        failure: session.failure,
-        degraded: session.degraded,
-      });
-    } catch {
-      // Telemetry must never block clearing the session.
-    }
+    const payload: SharedTransitionTiming = {
+      sessionId: record.sessionId,
+      direction: record.direction,
+      interaction: record.interaction,
+      prearmed: record.prearmed,
+      totalMs: now - startedAt,
+      sourceMs: navigatedAt == null ? null : navigatedAt - startedAt,
+      destinationMs:
+        navigatedAt == null || readyAt == null ? null : readyAt - navigatedAt,
+      flightMs:
+        readyAt == null || motionEndedAt == null
+          ? null
+          : motionEndedAt - readyAt,
+      tailMs: motionEndedAt == null ? null : now - motionEndedAt,
+      phases: record.phases,
+      failure: session.failure,
+      degraded: session.degraded,
+    };
+    // Hand the report to a later task. This runs on the line before the clear
+    // that releases the input shield, so a consumer handler that logs,
+    // serializes or ships the payload would extend the very tail it is
+    // measuring — and the library cannot enforce that a handler is cheap.
+    setTimeout(() => {
+      try {
+        report(payload);
+      } catch {
+        // Telemetry must never surface as an app error.
+      }
+    }, 0);
   }, []);
 
   const invokeImmediate = React.useCallback(
