@@ -9,7 +9,7 @@ This is a **New-Architecture (Fabric)** fork of the original
 by Hein Rutjes, updated for **React Navigation v7/v8** and **React Native 0.86 / New Architecture**.
 It contains the navigator-neutral native-stack coordinator and the legacy JS-stack binding; their native primitive lives at
 [`@hwhh/react-native-shared-element`](https://github.com/hwhh/react-native-shared-element-fabric)
-(`0.9.0-rc0-fabric.7`).
+(`0.9.0-rc0-fabric.8`).
 
 The package has two explicit, non-overlapping entry points:
 
@@ -82,7 +82,7 @@ consumers do not install a second navigator:
 | `@react-navigation/native`          | 7 / 8                | Required by both adapter entry points.                            |
 | `@react-navigation/native-stack`    | 7 / 8                | Required by native-stack option helpers.                          |
 | `@react-navigation/stack`           | 7 / 8                | Required only by `./js-stack`.                                    |
-| `@hwhh/react-native-shared-element` | `0.9.0-rc0-fabric.7` | Exact Fabric lifecycle/capture protocol required by this release. |
+| `@hwhh/react-native-shared-element` | `0.9.0-rc0-fabric.8` | Exact Fabric lifecycle/capture protocol required by this release. |
 | `react-native-gesture-handler`      | `>=2.28`             | Required by both adapters; Expo 57's 2.32 line is supported.      |
 | `react-native-safe-area-context`    | `>=5.5`              | Required only by `./js-stack`.                                    |
 | `react` / `react-native`            | RN 0.86              | New Architecture.                                                 |
@@ -110,9 +110,13 @@ raster on iOS and a forced full-view capture on Android. Both root endpoint
 leases remain visible: the two immutable captures crossfade above the live
 navigator without ever concealing that navigator root.
 
-Set `motion="spring"` once on `Provider` for a bounded, duration-based spring across the entire session. The default
-`motion="timing"` preserves the compatibility curve; motion is snapshotted when a session begins, so changing provider
-props cannot mix policies mid-transition.
+Set `motion="spring"` once on `Provider` for a bounded, duration-based, critically damped spring across the entire
+session. The default `motion="timing"` uses an emphasized-decelerate curve; motion is snapshotted when a session begins,
+so changing provider props cannot mix policies mid-transition.
+
+Both clocks are monotonic — a flight lasts the duration it was given. Requests without an explicit `duration` use
+`openDurationMs` (default 440 ms) and `closeDurationMs` (default 360 ms) on `Provider`; tune those if an expansion reads
+too fast or too slow.
 
 ```tsx
 import {
@@ -369,7 +373,7 @@ Return `undefined` (evaluation falls through to the other screen) or an array of
 
 - Native primitive:
   [`@hwhh/react-native-shared-element`](https://github.com/hwhh/react-native-shared-element-fabric)
-  `0.9.0-rc0-fabric.7`, exposing `<SharedElement>`, `<SharedElementTransition>`, and
+  `0.9.0-rc0-fabric.8`, exposing `<SharedElement>`, `<SharedElementTransition>`, and
   `nodeFromRef`.
 - Upstream original: [react-native-shared-element](https://github.com/IjzerenHein/react-native-shared-element) & [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element) by Hein Rutjes.
 

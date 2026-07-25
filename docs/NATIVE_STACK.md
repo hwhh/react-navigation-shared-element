@@ -19,7 +19,7 @@ The division of responsibility is deliberate:
 ## Requirements
 
 - React Native 0.86 with Fabric enabled.
-- `@hwhh/react-native-shared-element 0.9.0-rc0-fabric.7` with the exact endpoint lifecycle protocol, hierarchy backdrop capture, and `./reanimated` entry point.
+- `@hwhh/react-native-shared-element 0.9.0-rc0-fabric.8` with the exact endpoint lifecycle protocol, hierarchy backdrop capture, and `./reanimated` entry point.
 - `react-native-gesture-handler >=2.28` for the package-owned downward dismiss gesture.
 - `react-native-reanimated >=4.5 <5` and `react-native-worklets >=0.10.1 <1`.
 - A native-stack route whose competing navigator animation and interactive gesture are disabled while this coordinator
@@ -422,9 +422,16 @@ System Reduce Motion is the default. The provider listens for accessibility chan
 its Reanimated clock. `reducedMotion="always"` and `reducedMotion="never"` are available for deterministic app policy
 and tests.
 
-`motion="timing"` is the compatibility default. `motion="spring"` selects a duration-based, overshoot-clamped spring
-for the whole session: route composition and every shared element still consume the same scalar clock. The provider
-snapshots this policy at `begin`, so a prop update cannot mix timing and spring motion during one transition.
+`motion="timing"` is the compatibility default. `motion="spring"` selects a duration-based, critically damped,
+overshoot-clamped spring for the whole session: route composition and every shared element still consume the same scalar
+clock. The provider snapshots this policy at `begin`, so a prop update cannot mix timing and spring motion during one
+transition.
+
+Both clocks are monotonic, so a flight lasts the duration it was given. A request without an explicit `duration` uses
+`openDurationMs` (default 440 ms) or `closeDurationMs` (default 360 ms) from the provider — the tuning knob for how an
+expansion reads, without a release. Underdamping is deliberately not offered: an underdamped spring reaches its target
+before its duration elapses and `overshootClamping` ends the animation there, so the motion the user sees is shorter
+than the motion that was configured, and a card-to-screen expansion reads as a snap.
 For the package-owned dismiss gesture, finger-up transfers that same clock
 directly into its terminal animation on the UI runtime. JavaScript records the
 commit or cancellation but cannot delay the visible settle.

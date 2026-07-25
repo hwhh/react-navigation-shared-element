@@ -1,4 +1,5 @@
 import * as React from "react";
+import { withTiming } from "react-native-reanimated";
 import {
   act,
   create,
@@ -329,6 +330,8 @@ async function completeCardOpen({
   destinationCardOwner,
   action,
   beforeRestore,
+  park = true,
+  closeAction,
 }: {
   tree: ReactTestRenderer;
   fromRoute: string;
@@ -340,6 +343,9 @@ async function completeCardOpen({
   destinationCardOwner: object;
   action: jest.Mock;
   beforeRestore?: () => void;
+  /** Leave the retained END unparked, as it is right after a real arrival. */
+  park?: boolean;
+  closeAction?: jest.Mock;
 }) {
   act(() => {
     expect(
@@ -413,13 +419,37 @@ async function completeCardOpen({
         fromRoute: toRoute,
         toRoute: fromRoute,
         elements: ["card"],
-        action: jest.fn(),
+        action: closeAction ?? jest.fn(),
       },
       distance: 800,
     });
   });
-  await parkRetainedTransitions(tree, [backdropId, cardId]);
+  if (park) await parkRetainedTransitions(tree, [backdropId, cardId]);
   return { backdropId, cardId, dismissOwner };
+}
+
+function completeCardOpenWithoutParking({
+  tree,
+  open,
+  close,
+}: {
+  tree: ReactTestRenderer;
+  open: jest.Mock;
+  close: jest.Mock;
+}) {
+  return completeCardOpen({
+    tree,
+    fromRoute: "list",
+    toRoute: "detail",
+    sourceCard: listCard,
+    destinationScene: detailScene,
+    destinationCard: detailCard,
+    destinationSceneOwner: {},
+    destinationCardOwner: {},
+    action: open,
+    closeAction: close,
+    park: false,
+  });
 }
 
 async function createPrearmedGestureFixture(close = jest.fn()) {
@@ -855,6 +885,106 @@ describe("retained interactive card lifecycle", () => {
     expect(close).toHaveBeenCalledTimes(1);
 
     act(() => tree.unmount());
+  });
+
+  it("gives a prearmed retained close one frame before starting its clock", async () => {
+    const close = jest.fn();
+    const { tree } = await createPrearmedGestureFixture();
+    (withTiming as jest.Mock).mockClear();
+
+    act(() => {
+      expect(
+        coordinator!.begin({
+          direction: "close",
+          fromRoute: "detail",
+          toRoute: "list",
+          elements: ["card"],
+          action: close,
+        })
+      ).toBe(true);
+    });
+
+    // A prearmed retained close is born in phase "ready", so this commit is the
+    // one that first publishes the session's overlay props. Starting the clock
+    // inside it spends the head of the flight on frames the compositor has not
+    // drawn yet, and the visible remainder plays out compressed.
+    expect(coordinator!.phase).toBe("animating");
+    expect(withTiming).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 32));
+    });
+    expect(withTiming).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+
+    act(() => tree.unmount());
+  });
+
+  it("activates a drag that lands before the retained capture is parked", async () => {
+    const open = jest.fn();
+    const close = jest.fn();
+    const fail = jest.fn();
+    const activate = jest.fn();
+    let tree: ReactTestRenderer;
+
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider reducedMotion="never">
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree!.root);
+    act(() => {
+      coordinator!.registerScene("list", {}, listScene);
+      coordinator!.registerElement("list", "card", {}, listCard);
+    });
+    // Deliberately stop before parkRetainedTransitions: this is the state the
+    // user is in for the first frames after arriving on a detail screen, and
+    // after any scroll invalidates the parked END.
+    const { backdropId, cardId } = await completeCardOpenWithoutParking({
+      tree: tree!,
+      close,
+      open,
+    });
+    expect(coordinator!.phase).toBe("idle");
+
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 420 }] },
+        { activate, fail }
+      );
+    });
+    // The finger is live. Refusing it here is what made drag-to-dismiss do
+    // nothing at all until an invisible capture cycle happened to finish.
+    expect(fail).not.toHaveBeenCalled();
+    expect(activate).toHaveBeenCalledTimes(1);
+    expect(coordinator!.gestureProgress.value).toBe(0.4);
+
+    // The drag's intent survives the capture it was waiting on.
+    await parkRetainedTransitions(tree!, [backdropId, cardId]);
+    // ...and so does its distance. Anchoring to the finger's delta instead
+    // would leave the surface trailing it by 0.4 for the rest of the drag.
+    expect(coordinator!.interactiveReady.value).toBe(1);
+    expect(coordinator!.progress.value).toBeCloseTo(0.4);
+
+    act(() => {
+      mockPanHandlers.onUpdate?.({ translationY: 400 });
+    });
+    expect(coordinator!.progress.value).toBeCloseTo(0.5);
+
+    act(() => {
+      mockPanHandlers.onEnd?.({ velocityY: 0 });
+    });
+    await act(async () => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    expect(close).toHaveBeenCalledTimes(1);
+
+    act(() => tree!.unmount());
   });
 
   it("keeps a live drag alive through lateral finger drift and reverse motion", async () => {

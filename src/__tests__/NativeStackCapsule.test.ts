@@ -149,6 +149,69 @@ describe("retained native-stack return capsule", () => {
     ).toBe(false);
   });
 
+  it("still matches when an optional source was trimmed at open time", () => {
+    // An opening drops every element whose source was not mounted and retains
+    // only what it captured, but the close descriptor is written once for the
+    // full list. A group card that overflows its avatar stack, or a recycled
+    // row, therefore opens with fewer elements than it closes with.
+    // This capsule retained surface + title only; "avatar" never had a source.
+    const trimmed = createReturnCapsule(completedOpenSession());
+    const reversed = [
+      {
+        id: "surface",
+        fromId: "surface",
+        toId: "surface",
+        layer: "surface" as const,
+      },
+      { id: "avatar", fromId: "avatar", toId: "avatar", optionalSource: true },
+      "title",
+    ];
+
+    expect(
+      returnCapsuleMatches(trimmed, {
+        fromRoute: "expense:1",
+        toRoute: "expenses",
+        elements: reversed,
+      })
+    ).toBe(true);
+
+    // A non-optional element that the capsule never captured is still a
+    // mismatch: nothing retained can fly it back.
+    expect(
+      returnCapsuleMatches(trimmed, {
+        fromRoute: "expense:1",
+        toRoute: "expenses",
+        elements: [
+          {
+            id: "surface",
+            fromId: "surface",
+            toId: "surface",
+            layer: "surface" as const,
+          },
+          { id: "avatar", fromId: "avatar", toId: "avatar" },
+          "title",
+        ],
+      })
+    ).toBe(false);
+
+    // Order still matters, and every retained element must be accounted for.
+    expect(
+      returnCapsuleMatches(trimmed, {
+        fromRoute: "expense:1",
+        toRoute: "expenses",
+        elements: [
+          "title",
+          {
+            id: "surface",
+            fromId: "surface",
+            toId: "surface",
+            layer: "surface" as const,
+          },
+        ],
+      })
+    ).toBe(false);
+  });
+
   it("normalizes retained depth to a positive hard-bounded integer", () => {
     expect(normalizeRetainedDepth(undefined)).toBe(2);
     expect(normalizeRetainedDepth(Number.NaN)).toBe(2);
