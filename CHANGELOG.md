@@ -5,6 +5,47 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 `4.0.0-rc.1` section are inherited from upstream
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element).
 
+## [Unreleased]
+
+### Fixed
+
+- Registering shared elements no longer costs a route snapshot per read.
+  `registerScene`/`registerElement` compared identity by materializing a
+  `RouteSnapshot` — which allocates a `Map` of every element in the route —
+  twice per call, once before and once after. Registration runs once per shared
+  element and sits on the pre-motion critical path, so mounting a scene was
+  quadratic in its own element count: a destination with 90 shared elements paid
+  tens of thousands of `Map` insertions, and hundreds of `Map` allocations, in
+  the window the user experiences as the transition hesitating. Both reads are
+  now O(1) via `SharedElementRegistry.peekAncestor`/`peekElement`, which mirror
+  what a snapshot exposes for one key.
+- `SharedElement` no longer re-renders on every phase transition.
+  `CoordinatorContextValue` necessarily changes identity whenever the session
+  phase, direction, failure or `sceneRole` changes, and every element subscribed
+  to it — so an opening's ~8 phase transitions re-rendered every shared element
+  on the destination, again inside the pre-roll. Elements now subscribe to a new
+  `CoordinatorRegistrationContext` that is stable for the provider's lifetime.
+
+  A consumer that renders `SharedElement` under a hand-built
+  `CoordinatorContext.Provider` (rather than under `Provider`) must now also
+  provide `CoordinatorRegistrationContext`.
+
+### Added
+
+- `SharedTransitionProvider` accepts `onTiming`, which reports once per session
+  where that session's time went: `sourceMs` (source captures plus the source
+  whole-window residual, before navigation), `destinationMs` (the destination
+  screen's first render, its endpoint captures, and the destination
+  whole-window residual), `flightMs` (the only interval the user sees moving),
+  `tailMs` (post-motion, with the input shield still up), per-phase dwell times,
+  and the failure code when one occurred. It costs nothing when unset — no
+  timestamps are taken and no objects are built.
+
+  This exists because a stall before motion and a phase timeout are visually
+  indistinguishable: both present as dead time followed by the screen simply
+  being there, and they have unrelated fixes. Measure before attributing a slow
+  transition to the clock.
+
 ## [4.0.0-rc.10] - 2026-07-25
 
 ### Changed

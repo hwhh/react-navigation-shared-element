@@ -7,7 +7,10 @@ import {
   type ReactTestRenderer,
 } from "react-test-renderer";
 
-import { SharedTransitionProvider } from "../native-stack/SharedTransitionProvider";
+import {
+  SharedTransitionProvider,
+  type SharedTransitionTiming,
+} from "../native-stack/SharedTransitionProvider";
 import { Scene, SharedElement } from "../native-stack/components";
 import {
   CoordinatorContext,
@@ -1066,6 +1069,115 @@ describe("retained interactive card lifecycle", () => {
     expect(coordinator!.phase).toBe("idle");
 
     act(() => tree.unmount());
+  });
+
+  it("reports one timing record per session, splitting pre-roll from flight", async () => {
+    const timings: SharedTransitionTiming[] = [];
+    const open = jest.fn();
+    let tree: ReactTestRenderer;
+
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider
+          reducedMotion="never"
+          onTiming={(timing) => timings.push(timing)}
+        >
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree!.root);
+    act(() => {
+      coordinator!.registerScene("list", {}, listScene);
+      coordinator!.registerElement("list", "card", {}, listCard);
+    });
+    await completeCardOpen({
+      tree: tree!,
+      fromRoute: "list",
+      toRoute: "detail",
+      sourceCard: listCard,
+      destinationScene: detailScene,
+      destinationCard: detailCard,
+      destinationSceneOwner: {},
+      destinationCardOwner: {},
+      action: open,
+    });
+
+    // Exactly one report for the open. The invisible idle prearm that
+    // `completeCardOpen` runs afterwards is capture maintenance, not a
+    // transition, and must not be reported.
+    expect(timings).toHaveLength(1);
+    const [timing] = timings;
+    expect(timing).toMatchObject({
+      direction: "open",
+      interaction: "automatic",
+      prearmed: false,
+      failure: null,
+      degraded: false,
+    });
+
+    // The intervals that matter are bounded and ordered: the pre-roll is
+    // sourceMs + destinationMs and is entirely invisible, flightMs is the only
+    // part the user sees moving.
+    expect(timing.sourceMs).not.toBeNull();
+    expect(timing.destinationMs).not.toBeNull();
+    expect(timing.totalMs).toBeGreaterThanOrEqual(0);
+
+    // Every phase the session passed through is accounted for, so a single slow
+    // capture barrier is identifiable rather than buried in a total.
+    const phases = timing.phases.map((entry) => entry.phase);
+    expect(phases).toEqual(
+      expect.arrayContaining([
+        "capturing-source",
+        "capturing-backdrop",
+        "source-ready",
+        "waiting-destination",
+        "ready",
+      ])
+    );
+    // The two whole-window residual rasterizations are the two separate
+    // capturing-backdrop visits.
+    expect(
+      phases.filter((phase) => phase === "capturing-backdrop")
+    ).toHaveLength(2);
+
+    act(() => tree!.unmount());
+  });
+
+  it("takes no timestamps when no timing callback is supplied", async () => {
+    const open = jest.fn();
+    let tree: ReactTestRenderer;
+    const now = jest.spyOn(Date, "now");
+
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider reducedMotion="never">
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree!.root);
+    act(() => {
+      coordinator!.registerScene("list", {}, listScene);
+      coordinator!.registerElement("list", "card", {}, listCard);
+    });
+    now.mockClear();
+    await completeCardOpen({
+      tree: tree!,
+      fromRoute: "list",
+      toRoute: "detail",
+      sourceCard: listCard,
+      destinationScene: detailScene,
+      destinationCard: detailCard,
+      destinationSceneOwner: {},
+      destinationCardOwner: {},
+      action: open,
+    });
+
+    expect(now).not.toHaveBeenCalled();
+
+    now.mockRestore();
+    act(() => tree!.unmount());
   });
 
   it("flushes deferred app publication before the initial idle prearm", async () => {

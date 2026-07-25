@@ -416,6 +416,42 @@ stale branches safely.
 Duplicate `Scene` route ids or duplicate `SharedElement` ids within one mounted scene throw immediately. Registration
 ownership tokens make late ref cleanup idempotent and prevent an old component from unregistering a newer mount.
 
+## Measuring a transition
+
+An opening is mostly invisible. Before motion can start, the coordinator serializes the source element captures, a
+whole-window residual raster of the source, the navigation dispatch and the destination screen's entire first render, the
+destination element captures, and a second whole-window residual raster. Only after all of that does the clock start. So
+when an expansion "feels laggy", the question is always *which* of those terms is large — and a phase timeout produces
+dead time followed by an instant jump to the end state, which looks the same as a slow-but-working transition and has a
+completely different cause.
+
+`onTiming` answers that in one run and costs nothing when unset:
+
+```tsx
+<Provider
+  onTiming={(timing) => {
+    console.log(
+      `${timing.direction} ${timing.sessionId}: source ${timing.sourceMs}ms + ` +
+        `destination ${timing.destinationMs}ms pre-roll, flight ${timing.flightMs}ms, ` +
+        `tail ${timing.tailMs}ms` +
+        (timing.failure ? ` FAILED ${timing.failure.code}` : ""),
+      timing.phases
+    );
+  }}
+>
+  {/* navigation container */}
+</Provider>
+```
+
+Read it as follows. `sourceMs + destinationMs` is the pre-roll, and none of it moves. `flightMs` is the only interval the
+user sees animating; if it is much shorter than the configured duration, the clock ended early. `tailMs` is time after
+the motion finished during which the input shield is still up, so the screen looks arrived but rejects touches. `phases`
+gives the dwell time of each phase in order, which is how you find a single slow capture barrier — note that
+`capturing-backdrop` appears **twice** on an open, once per whole-window raster. A non-null `failure` means you are
+looking at the degradation path, not the animation.
+
+Idle prearm sessions are capture maintenance rather than transitions and are never reported.
+
 ## Reduced motion, deadlines, and failures
 
 System Reduce Motion is the default. The provider listens for accessibility changes and passes the selected policy to

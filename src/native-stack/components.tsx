@@ -10,6 +10,7 @@ import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import {
   SceneContext,
   useCoordinator,
+  useElementRegistration,
   type SharedTransitionController,
 } from "./context";
 import { unitProgress } from "./motion";
@@ -98,7 +99,9 @@ export function SharedElement({
   ...props
 }: SharedElementProps) {
   const routeId = React.useContext(SceneContext);
-  const { registerElement } = useCoordinator();
+  // Registration only: subscribing to the full coordinator would re-render
+  // every shared element on every phase transition, during the pre-roll.
+  const { registerElement } = useElementRegistration();
   if (!routeId) {
     throw new Error(
       "SharedElement must be rendered inside SharedTransitionScene"

@@ -160,6 +160,30 @@ export class SharedElementRegistry {
     };
   }
 
+  /**
+   * O(1) reads of what `snapshot` would expose for one key, without
+   * materializing a snapshot. Registration runs once per shared element and
+   * sits on the pre-motion critical path, so reading it through `snapshot`
+   * makes mounting a scene quadratic in its own element count: a route with 90
+   * shared elements pays tens of thousands of Map insertions, and hundreds of
+   * Map allocations, inside the window before a transition can start moving.
+   *
+   * Both deliberately mirror `snapshot` in exposing nothing for a route whose
+   * scene is not registered yet.
+   */
+  peekAncestor(routeId: string): ExactSharedElementNode | null {
+    return this.routes.get(routeId)?.scene?.node ?? null;
+  }
+
+  peekElement(
+    routeId: string,
+    elementId: string
+  ): ExactSharedElementNode | null {
+    const route = this.routes.get(routeId);
+    if (!route?.scene) return null;
+    return route.elements.get(elementId)?.node ?? null;
+  }
+
   private route(routeId: string) {
     let route = this.routes.get(routeId);
     if (!route) {

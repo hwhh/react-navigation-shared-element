@@ -31,7 +31,9 @@ import {
 } from "./capsule";
 import {
   CoordinatorContext,
+  CoordinatorRegistrationContext,
   type CoordinatorContextValue,
+  type CoordinatorRegistrationContextValue,
   type SharedTransitionDismissRegistration,
 } from "./context";
 import {
@@ -70,8 +72,11 @@ import {
 import type {
   ResolvedSharedTransitionElement,
   SharedElementEndpoint,
+  SharedTransitionDirection,
   SharedTransitionFailure,
+  SharedTransitionInteraction,
   SharedTransitionMotion,
+  SharedTransitionPhase,
   SharedTransitionRequest,
 } from "./types";
 
@@ -111,7 +116,65 @@ export type SharedTransitionProviderProps = React.PropsWithChildren<{
   maxRetainedDepth?: number;
   reducedMotion?: ReducedMotionMode;
   onFailure?: (failure: SharedTransitionFailure) => void;
+  /**
+   * Reports where one session's time went, once, when it clears. Costs nothing
+   * when unset: no timestamps are taken and no objects are built.
+   *
+   * A stall before motion and a phase timeout look identical on a device — both
+   * present as dead time followed by the screen simply being there — so measure
+   * before attributing a slow transition to the clock.
+   */
+  onTiming?: (timing: SharedTransitionTiming) => void;
 }>;
+
+export type SharedTransitionTimingPhase = Readonly<{
+  phase: SharedTransitionPhase;
+  ms: number;
+}>;
+
+export type SharedTransitionTiming = Readonly<{
+  sessionId: number;
+  direction: SharedTransitionDirection;
+  interaction: SharedTransitionInteraction;
+  /** A retained close whose END was already parked starts motion immediately. */
+  prearmed: boolean;
+  /** `begin()` to the session clearing. */
+  totalMs: number;
+  /**
+   * `begin()` to the navigation dispatch: source captures plus the source
+   * whole-window residual. Null for a close, which navigates last.
+   */
+  sourceMs: number | null;
+  /**
+   * Navigation dispatch to `ready`: the destination screen's first render, its
+   * endpoint captures, and the destination whole-window residual. On an open
+   * this is usually the largest term and none of it is visible.
+   */
+  destinationMs: number | null;
+  /** `ready` to the end of motion — the only interval the user sees moving. */
+  flightMs: number | null;
+  /** End of motion to `clear`, during which the input shield is still up. */
+  tailMs: number | null;
+  /** Dwell time per phase, in the order the phases were entered. */
+  phases: readonly SharedTransitionTimingPhase[];
+  /** Set when the session failed; a timeout here explains an apparent snap. */
+  failure: SharedTransitionFailure | null;
+  degraded: boolean;
+}>;
+
+type TimingRecord = {
+  sessionId: number;
+  direction: SharedTransitionDirection;
+  interaction: SharedTransitionInteraction;
+  prearmed: boolean;
+  startedAt: number;
+  phaseEnteredAt: number;
+  phase: SharedTransitionPhase | null;
+  phases: SharedTransitionTimingPhase[];
+  navigatedAt: number | null;
+  readyAt: number | null;
+  motionEndedAt: number | null;
+};
 
 type SessionCallbacks = {
   sessionId: number;
@@ -322,6 +385,7 @@ export function SharedTransitionProvider({
   maxRetainedDepth,
   reducedMotion = "system",
   onFailure,
+  onTiming,
 }: SharedTransitionProviderProps) {
   const durationDefaults = React.useMemo(
     () => ({
@@ -437,6 +501,102 @@ export function SharedTransitionProvider({
     },
     []
   );
+
+  const onTimingRef = React.useRef(onTiming);
+  onTimingRef.current = onTiming;
+  const timing = React.useRef<TimingRecord | null>(null);
+
+  const beginTiming = React.useCallback((session: SharedTransitionSession) => {
+    if (!onTimingRef.current) {
+      timing.current = null;
+      return;
+    }
+    const now = Date.now();
+    timing.current = {
+      sessionId: session.id,
+      direction: session.direction,
+      interaction: session.interaction,
+      prearmed: session.prearmed,
+      startedAt: now,
+      phaseEnteredAt: now,
+      phase: null,
+      phases: [],
+      navigatedAt: null,
+      readyAt: null,
+      motionEndedAt: null,
+    };
+  }, []);
+
+  const markTimingNavigation = React.useCallback((sessionId: number) => {
+    const record = timing.current;
+    if (record?.sessionId === sessionId && record.navigatedAt == null) {
+      record.navigatedAt = Date.now();
+    }
+  }, []);
+
+  /** Closes the dwell interval of the phase being left. */
+  const recordTimingPhase = React.useCallback(
+    (sessionId: number, phase: SharedTransitionPhase) => {
+      const record = timing.current;
+      if (record?.sessionId !== sessionId || record.phase === phase) return;
+      const now = Date.now();
+      if (record.phase != null) {
+        record.phases.push({
+          phase: record.phase,
+          ms: now - record.phaseEnteredAt,
+        });
+      }
+      record.phase = phase;
+      record.phaseEnteredAt = now;
+      if (phase === "ready" && record.readyAt == null) record.readyAt = now;
+      // `restoring` is the universal post-motion edge: a completed flight, a
+      // cancelled drag and a failure all pass through it.
+      if (
+        record.motionEndedAt == null &&
+        (phase === "restoring" || phase === "committing-navigation")
+      ) {
+        record.motionEndedAt = now;
+      }
+    },
+    []
+  );
+
+  const emitTiming = React.useCallback((session: SharedTransitionSession) => {
+    const record = timing.current;
+    timing.current = null;
+    const report = onTimingRef.current;
+    if (!report || record?.sessionId !== session.id) return;
+    const now = Date.now();
+    if (record.phase != null) {
+      record.phases.push({
+        phase: record.phase,
+        ms: now - record.phaseEnteredAt,
+      });
+    }
+    const { navigatedAt, readyAt, motionEndedAt, startedAt } = record;
+    try {
+      report({
+        sessionId: record.sessionId,
+        direction: record.direction,
+        interaction: record.interaction,
+        prearmed: record.prearmed,
+        totalMs: now - startedAt,
+        sourceMs: navigatedAt == null ? null : navigatedAt - startedAt,
+        destinationMs:
+          navigatedAt == null || readyAt == null ? null : readyAt - navigatedAt,
+        flightMs:
+          readyAt == null || motionEndedAt == null
+            ? null
+            : motionEndedAt - readyAt,
+        tailMs: motionEndedAt == null ? null : now - motionEndedAt,
+        phases: record.phases,
+        failure: session.failure,
+        degraded: session.degraded,
+      });
+    } catch {
+      // Telemetry must never block clearing the session.
+    }
+  }, []);
 
   const invokeImmediate = React.useCallback(
     (
@@ -576,17 +736,16 @@ export function SharedTransitionProvider({
         } else {
           interactiveReady.value = 0;
         }
-        dispatch({
-          type: "begin",
-          session: createRetainedCloseSession({
-            id,
-            capsule,
-            duration,
-            motion,
-            interaction: request.interaction ?? "automatic",
-            prearmed: capsule.captureReady,
-          }),
+        const closeSession = createRetainedCloseSession({
+          id,
+          capsule,
+          duration,
+          motion,
+          interaction: request.interaction ?? "automatic",
+          prearmed: capsule.captureReady,
         });
+        beginTiming(closeSession);
+        dispatch({ type: "begin", session: closeSession });
         // Preserve the retained native hosts until the active session exists.
         // React normally batches these updates, but ordering them this way also
         // makes an interrupted render keep the capture alive.
@@ -680,10 +839,12 @@ export function SharedTransitionProvider({
       gestureTranslationY.value = 0;
       gestureBaselineTranslationY.value = 0;
       interactiveReady.value = 0;
+      beginTiming(session);
       dispatch({ type: "begin", session });
       return true;
     },
     [
+      beginTiming,
       capsules,
       durationDefaults,
       gestureProgress,
@@ -852,9 +1013,9 @@ export function SharedTransitionProvider({
       owner: RegistrationOwner,
       node: SharedElementNode | null
     ) => {
-      const before = registry.current?.snapshot(routeId)?.ancestor ?? null;
+      const before = registry.current?.peekAncestor(routeId) ?? null;
       registry.current?.registerScene(routeId, owner, node);
-      const after = registry.current?.snapshot(routeId)?.ancestor ?? null;
+      const after = registry.current?.peekAncestor(routeId) ?? null;
       if (before !== after && (!before || !after || !sameNode(before, after))) {
         invalidateMountedReturnCapture(routeId);
       }
@@ -868,11 +1029,11 @@ export function SharedTransitionProvider({
       owner: RegistrationOwner,
       node: SharedElementNode | null
     ) => {
-      const before =
-        registry.current?.snapshot(routeId)?.elements.get(elementId) ?? null;
+      // Peek, not snapshot: this runs once per shared element on the pre-motion
+      // critical path, and a snapshot allocates a Map of the whole route.
+      const before = registry.current?.peekElement(routeId, elementId) ?? null;
       registry.current?.registerElement(routeId, elementId, owner, node);
-      const after =
-        registry.current?.snapshot(routeId)?.elements.get(elementId) ?? null;
+      const after = registry.current?.peekElement(routeId, elementId) ?? null;
       if (before !== after && (!before || !after || !sameNode(before, after))) {
         invalidateMountedReturnCapture(routeId);
       }
@@ -1069,6 +1230,7 @@ export function SharedTransitionProvider({
       }
       const claim = current.navigation.claim(preferFallback);
       if (!claim) return;
+      markTimingNavigation(sessionId);
       dispatch({
         type: "navigation-dispatched",
         sessionId,
@@ -1094,8 +1256,14 @@ export function SharedTransitionProvider({
         });
       }
     },
-    [reportFailure]
+    [markTimingNavigation, reportFailure]
   );
+
+  // Phase dwell times, recorded from the commit that enters each phase.
+  React.useLayoutEffect(() => {
+    if (!session) return;
+    recordTimingPhase(session.id, session.phase);
+  }, [recordTimingPhase, session]);
 
   const finishMotion = React.useCallback((sessionId: number) => {
     dispatch({ type: "finish-motion", sessionId });
@@ -1884,9 +2052,10 @@ export function SharedTransitionProvider({
       // UI has already parked the shared clock and disabled interactive writes.
       // Release the acceptance lock at the same boundary as the public phase.
       locked.current = false;
+      emitTiming(completed);
       dispatch({ type: "clear", sessionId });
     },
-    []
+    [emitTiming]
   );
 
   const scheduleIdleProgressReset = React.useCallback(
@@ -2051,6 +2220,14 @@ export function SharedTransitionProvider({
     ]
   );
 
+  // Deliberately excludes everything session-derived, so a phase transition
+  // never re-renders the destination's shared elements.
+  const registrationContext =
+    React.useMemo<CoordinatorRegistrationContextValue>(
+      () => ({ registerElement }),
+      [registerElement]
+    );
+
   const onRootAncestor = React.useCallback((node: SharedElementNode | null) => {
     rootAncestor.current = node;
   }, []);
@@ -2086,108 +2263,111 @@ export function SharedTransitionProvider({
 
   return (
     <CoordinatorContext.Provider value={context}>
-      <GestureDetector gesture={dismissGesture}>
-        <PrimitiveSharedElement onNode={onRootAncestor} style={styles.fill}>
-          <View style={styles.fill}>
-            <PrimitiveSharedElement
-              captureMode="hierarchy"
-              onNode={onRootSnapshot}
-              style={styles.fill}
-            >
-              <View
-                style={[
-                  styles.fill,
-                  backgroundColor !== "transparent"
-                    ? { backgroundColor }
-                    : null,
-                ]}
-                pointerEvents={blocking ? "none" : "auto"}
-                accessibilityElementsHidden={session != null}
-                importantForAccessibility={
-                  session ? "no-hide-descendants" : "auto"
-                }
+      <CoordinatorRegistrationContext.Provider value={registrationContext}>
+        <GestureDetector gesture={dismissGesture}>
+          <PrimitiveSharedElement onNode={onRootAncestor} style={styles.fill}>
+            <View style={styles.fill}>
+              <PrimitiveSharedElement
+                captureMode="hierarchy"
+                onNode={onRootSnapshot}
+                style={styles.fill}
               >
-                {children}
-              </View>
-            </PrimitiveSharedElement>
-            {renderedElements.length > 0 ? (
-              <TransitionOverlay blocking={blocking}>
-                {renderedElements.map(({ element, ownership }) => {
-                  const sessionOwned = ownership === "session";
-                  const prearmOwned = ownership === "prearm";
-                  const captureSession = sessionOwned
-                    ? session
-                    : prearmOwned
-                    ? prearmSession
-                    : null;
-                  return (
-                    <ReanimatedSharedElementTransition
-                      key={element.transitionId}
-                      progress={
-                        !sessionOwned
-                          ? dormantProgress
-                          : session?.direction === "close"
-                          ? reverseProgress
-                          : progress
-                      }
-                      transitionId={element.transitionId}
-                      active={
-                        captureSession != null &&
-                        isTransitionElementCaptureActive(
-                          captureSession,
-                          element
-                        )
-                      }
-                      retainCapture
-                      refreshRetainedEnd={
-                        prearmOwned ||
-                        (sessionOwned &&
-                          session?.retained === true &&
-                          session.prearmed !== true)
-                      }
-                      moveContent={
-                        prearmOwned ||
-                        (sessionOwned && session?.direction === "close")
-                          ? "end"
-                          : "start"
-                      }
-                      // The immutable backdrop is already an opaque staging
-                      // plane at progress zero, and semantic leases were acquired
-                      // before it was captured. Never conceal its root host:
-                      // doing so also hides the newly mounted destination subtree
-                      // and produces a bare provider-background frame before
-                      // motion. Ordinary shared endpoints still conceal START.
-                      concealStart={element.kind !== "backdrop"}
-                      concealEnd={element.kind !== "backdrop"}
-                      start={element.start}
-                      end={element.end ?? undefined}
-                      animation={
-                        session?.degraded && !element.end
-                          ? "fade-out"
-                          : element.config.animation ?? "move"
-                      }
-                      resize={element.config.resize ?? "auto"}
-                      align={element.config.align ?? "auto"}
-                      debug={element.config.debug}
-                      onLifecycle={(event) => {
-                        if (!captureSession) return;
-                        const lifecycleDispatch = prearmOwned
-                          ? prearmDispatch
-                          : dispatch;
-                        lifecycleDispatch({
-                          type: "lifecycle",
-                          sessionId: captureSession.id,
-                          event: event.nativeEvent as SharedTransitionLifecycle,
-                        });
-                      }}
-                    />
-                  );
-                })}
-              </TransitionOverlay>
-            ) : null}
-          </View>
-        </PrimitiveSharedElement>
-      </GestureDetector>
+                <View
+                  style={[
+                    styles.fill,
+                    backgroundColor !== "transparent"
+                      ? { backgroundColor }
+                      : null,
+                  ]}
+                  pointerEvents={blocking ? "none" : "auto"}
+                  accessibilityElementsHidden={session != null}
+                  importantForAccessibility={
+                    session ? "no-hide-descendants" : "auto"
+                  }
+                >
+                  {children}
+                </View>
+              </PrimitiveSharedElement>
+              {renderedElements.length > 0 ? (
+                <TransitionOverlay blocking={blocking}>
+                  {renderedElements.map(({ element, ownership }) => {
+                    const sessionOwned = ownership === "session";
+                    const prearmOwned = ownership === "prearm";
+                    const captureSession = sessionOwned
+                      ? session
+                      : prearmOwned
+                      ? prearmSession
+                      : null;
+                    return (
+                      <ReanimatedSharedElementTransition
+                        key={element.transitionId}
+                        progress={
+                          !sessionOwned
+                            ? dormantProgress
+                            : session?.direction === "close"
+                            ? reverseProgress
+                            : progress
+                        }
+                        transitionId={element.transitionId}
+                        active={
+                          captureSession != null &&
+                          isTransitionElementCaptureActive(
+                            captureSession,
+                            element
+                          )
+                        }
+                        retainCapture
+                        refreshRetainedEnd={
+                          prearmOwned ||
+                          (sessionOwned &&
+                            session?.retained === true &&
+                            session.prearmed !== true)
+                        }
+                        moveContent={
+                          prearmOwned ||
+                          (sessionOwned && session?.direction === "close")
+                            ? "end"
+                            : "start"
+                        }
+                        // The immutable backdrop is already an opaque staging
+                        // plane at progress zero, and semantic leases were acquired
+                        // before it was captured. Never conceal its root host:
+                        // doing so also hides the newly mounted destination subtree
+                        // and produces a bare provider-background frame before
+                        // motion. Ordinary shared endpoints still conceal START.
+                        concealStart={element.kind !== "backdrop"}
+                        concealEnd={element.kind !== "backdrop"}
+                        start={element.start}
+                        end={element.end ?? undefined}
+                        animation={
+                          session?.degraded && !element.end
+                            ? "fade-out"
+                            : element.config.animation ?? "move"
+                        }
+                        resize={element.config.resize ?? "auto"}
+                        align={element.config.align ?? "auto"}
+                        debug={element.config.debug}
+                        onLifecycle={(event) => {
+                          if (!captureSession) return;
+                          const lifecycleDispatch = prearmOwned
+                            ? prearmDispatch
+                            : dispatch;
+                          lifecycleDispatch({
+                            type: "lifecycle",
+                            sessionId: captureSession.id,
+                            event:
+                              event.nativeEvent as SharedTransitionLifecycle,
+                          });
+                        }}
+                      />
+                    );
+                  })}
+                </TransitionOverlay>
+              ) : null}
+            </View>
+          </PrimitiveSharedElement>
+        </GestureDetector>
+      </CoordinatorRegistrationContext.Provider>
     </CoordinatorContext.Provider>
   );
 }

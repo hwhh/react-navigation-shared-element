@@ -4,6 +4,7 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { Scene, SharedElement } from "../native-stack/components";
 import {
   CoordinatorContext,
+  CoordinatorRegistrationContext,
   type CoordinatorContextValue,
 } from "../native-stack/context";
 import { SharedElementRegistry } from "../native-stack/registry";
@@ -76,13 +77,15 @@ function Fixture({
 
   return (
     <CoordinatorContext.Provider value={coordinator}>
-      <React.Activity mode={mode}>
-        <Scene routeKey="expenses">
-          <SharedElement id="expense:1" enabled={enabled}>
-            <></>
-          </SharedElement>
-        </Scene>
-      </React.Activity>
+      <CoordinatorRegistrationContext.Provider value={coordinator}>
+        <React.Activity mode={mode}>
+          <Scene routeKey="expenses">
+            <SharedElement id="expense:1" enabled={enabled}>
+              <></>
+            </SharedElement>
+          </Scene>
+        </React.Activity>
+      </CoordinatorRegistrationContext.Provider>
     </CoordinatorContext.Provider>
   );
 }
@@ -233,5 +236,75 @@ describe("native-stack Activity registration", () => {
       ancestor: sceneNode,
       elements: new Map([["expense:1", elementNode]]),
     });
+  });
+  it("does not re-render shared elements when the session phase changes", () => {
+    const registry = new SharedElementRegistry();
+    let renders = 0;
+
+    function CountingChild() {
+      renders += 1;
+      return null;
+    }
+
+    const registration = { registerElement: () => undefined };
+    // A stable element, exactly like the app tree the provider receives as
+    // `children`: React bails out of re-rendering it on identity, so the only
+    // thing that can re-render it is a context it subscribes to changing.
+    const subtree = (
+      <Scene routeKey="expenses">
+        <SharedElement id="expense:1">
+          <CountingChild />
+        </SharedElement>
+      </Scene>
+    );
+    function PhaseFixture({
+      phase,
+    }: {
+      phase: CoordinatorContextValue["phase"];
+    }) {
+      // A fresh object every render, exactly like the real provider's memo,
+      // which lists session?.phase among its dependencies.
+      const coordinator = {
+        registerScene: (
+          ...args: Parameters<SharedElementRegistry["registerScene"]>
+        ) => registry.registerScene(...args),
+        sceneRole: () => null,
+        phase,
+      } as unknown as CoordinatorContextValue;
+      return (
+        <CoordinatorContext.Provider value={coordinator}>
+          <CoordinatorRegistrationContext.Provider value={registration}>
+            {subtree}
+          </CoordinatorRegistrationContext.Provider>
+        </CoordinatorContext.Provider>
+      );
+    }
+
+    let tree: ReactTestRenderer;
+    act(() => {
+      tree = create(<PhaseFixture phase="capturing-source" />);
+    });
+    expect(renders).toBe(1);
+
+    // An opening walks ~8 phases before it moves. A destination that mounts
+    // dozens of shared elements used to re-render all of them at every step,
+    // inside the window the user experiences as the transition hesitating.
+    for (const phase of [
+      "capturing-backdrop",
+      "source-ready",
+      "waiting-destination",
+      "ready",
+      "animating",
+      "committing-navigation",
+      "restoring",
+      "complete",
+    ] as CoordinatorContextValue["phase"][]) {
+      act(() => {
+        tree!.update(<PhaseFixture phase={phase} />);
+      });
+    }
+    expect(renders).toBe(1);
+
+    act(() => tree!.unmount());
   });
 });
