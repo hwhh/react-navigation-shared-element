@@ -36,13 +36,30 @@ export function dismissProgressFromBaseline(
   );
 }
 
+/**
+ * Rebaselines the gesture clock to the finger's current position, so the first
+ * visible frame sits exactly under the finger with no jump. The distance the
+ * finger travelled while the capture was in flight is intentionally NOT
+ * reflected: a caller that only guarantees delta continuity leaves the surface
+ * offset behind the finger for the rest of the drag. That is the right default
+ * for a public interactive caller, whose own driver owns absolute position and
+ * for whom the package pan's accumulated `gestureProgress` is meaningless. The
+ * package pan uses `activatePrearmedDismissProgress` on both its paths instead.
+ */
 export function anchorInteractiveDismissProgress(
   translationY: SharedValue<number>,
   baselineTranslationY: SharedValue<number>,
   progress: SharedValue<number>,
-  interactiveReady: SharedValue<number>
+  interactiveReady: SharedValue<number>,
+  gestureSettled: SharedValue<number>
 ) {
   "worklet";
+  if (gestureSettled.value !== 0) {
+    // The finger is already up and its release is settling. Re-baselining now
+    // would restart that settle from zero.
+    interactiveReady.value = 0;
+    return;
+  }
   baselineTranslationY.value = Number.isFinite(translationY.value)
     ? Math.max(0, translationY.value)
     : 0;
@@ -52,9 +69,11 @@ export function anchorInteractiveDismissProgress(
 }
 
 /**
- * Publishes an already-parked retained capture to the gesture clock. Unlike a
- * late capture, no translation is discarded: the first overlay commit renders
- * at the finger's current normalized position.
+ * Publishes a retained capture to the gesture clock at the finger's current
+ * normalized position, discarding no translation. Used both for an already
+ * parked capture and for the package pan's on-demand rearm: in either case the
+ * publication happens once the capture is current, so the surface catches up to
+ * the finger on its first visible frame and stays under it.
  */
 export function activatePrearmedDismissProgress(
   gestureProgress: SharedValue<number>,

@@ -1,5 +1,6 @@
 import {
   activatePrearmedDismissProgress,
+  anchorInteractiveDismissProgress,
   dismissProgress,
   dismissProgressFromBaseline,
   shouldCommitDismiss,
@@ -88,4 +89,46 @@ describe("interactive card dismissal policy", () => {
       expect(ready.value).toBe(0);
     }
   );
+
+  it("anchors an on-demand rearm to the finger's current translation", () => {
+    const translation = { value: 240 };
+    const baseline = { value: 0 };
+    const progress = { value: 0 };
+    const ready = { value: 0 };
+    const settled = { value: 0 };
+
+    anchorInteractiveDismissProgress(
+      translation,
+      baseline,
+      progress,
+      ready,
+      settled
+    );
+
+    // Continuity, not fidelity: the first visible frame sits under the finger
+    // instead of jumping to the distance dragged during the capture.
+    expect(baseline.value).toBe(240);
+    expect(progress.value).toBe(0);
+    expect(ready.value).toBe(1);
+  });
+
+  it("leaves a released drag's settle alone when a rearm lands late", () => {
+    const translation = { value: 240 };
+    const baseline = { value: 0 };
+    const progress = { value: 0.7 };
+    const ready = { value: 1 };
+    const settled = { value: 1 };
+
+    anchorInteractiveDismissProgress(
+      translation,
+      baseline,
+      progress,
+      ready,
+      settled
+    );
+
+    expect(baseline.value).toBe(0);
+    expect(progress.value).toBe(0.7);
+    expect(ready.value).toBe(0);
+  });
 });

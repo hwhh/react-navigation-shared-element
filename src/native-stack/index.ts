@@ -10,7 +10,11 @@ export type {
 } from "./components";
 export type { SharedTransitionController } from "./context";
 export { Provider, SharedTransitionProvider } from "./SharedTransitionProvider";
-export type { SharedTransitionProviderProps } from "./SharedTransitionProvider";
+export type {
+  SharedTransitionProviderProps,
+  SharedTransitionTiming,
+  SharedTransitionTimingPhase,
+} from "./SharedTransitionProvider";
 export type {
   SharedTransitionDirection,
   SharedTransitionElement,

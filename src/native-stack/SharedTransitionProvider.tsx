@@ -25,12 +25,15 @@ import {
   findReturnCapsule,
   normalizeRetainedDepth,
   retainReturnCapsule,
+  returnCapsuleMatches,
   withReturnCaptureReady,
   type ReturnCapsule,
 } from "./capsule";
 import {
   CoordinatorContext,
+  CoordinatorRegistrationContext,
   type CoordinatorContextValue,
+  type CoordinatorRegistrationContextValue,
   type SharedTransitionDismissRegistration,
 } from "./context";
 import {
@@ -69,8 +72,11 @@ import {
 import type {
   ResolvedSharedTransitionElement,
   SharedElementEndpoint,
+  SharedTransitionDirection,
   SharedTransitionFailure,
+  SharedTransitionInteraction,
   SharedTransitionMotion,
+  SharedTransitionPhase,
   SharedTransitionRequest,
 } from "./types";
 
@@ -79,11 +85,20 @@ const DEFAULT_PHASE_TIMEOUT = 2_000;
 const DEFAULT_CLOSE_DESTINATION_GRACE = 180;
 const DEFAULT_RESTORATION_TIMEOUT = 750;
 const ANIMATION_DEADLINE_SLACK = 500;
+const DEFAULT_OPEN_DURATION = 440;
+const DEFAULT_CLOSE_DURATION = 360;
 
 type ReducedMotionMode = "system" | "always" | "never";
 
 export type SharedTransitionProviderProps = React.PropsWithChildren<{
   phaseTimeoutMs?: number;
+  /**
+   * Flight length for a request that does not carry its own `duration`. The
+   * clock is monotonic, so these are the durations the user actually sees.
+   * Default 440 (open) / 360 (close).
+   */
+  openDurationMs?: number;
+  closeDurationMs?: number;
   /**
    * Time allowed for a close destination to remount after navigation. Missing
    * virtualized targets then degrade to an in-place fade-out.
@@ -101,12 +116,83 @@ export type SharedTransitionProviderProps = React.PropsWithChildren<{
   maxRetainedDepth?: number;
   reducedMotion?: ReducedMotionMode;
   onFailure?: (failure: SharedTransitionFailure) => void;
+  /**
+   * Reports where one session's time went, once, when it clears. Costs nothing
+   * when unset: no timestamps are taken and no objects are built.
+   *
+   * A stall before motion and a phase timeout look identical on a device — both
+   * present as dead time followed by the screen simply being there — so measure
+   * before attributing a slow transition to the clock.
+   */
+  onTiming?: (timing: SharedTransitionTiming) => void;
 }>;
+
+export type SharedTransitionTimingPhase = Readonly<{
+  phase: SharedTransitionPhase;
+  ms: number;
+}>;
+
+export type SharedTransitionTiming = Readonly<{
+  sessionId: number;
+  direction: SharedTransitionDirection;
+  interaction: SharedTransitionInteraction;
+  /** A retained close whose END was already parked starts motion immediately. */
+  prearmed: boolean;
+  /** `begin()` to the session clearing. */
+  totalMs: number;
+  /**
+   * `begin()` to the navigation dispatch: source captures plus the source
+   * whole-window residual. Null for a close, which navigates last.
+   */
+  sourceMs: number | null;
+  /**
+   * Navigation dispatch to `ready`: the destination screen's first render, its
+   * endpoint captures, and the destination whole-window residual. On an open
+   * this is usually the largest term and none of it is visible.
+   */
+  destinationMs: number | null;
+  /** `ready` to the end of motion — the only interval the user sees moving. */
+  flightMs: number | null;
+  /** End of motion to `clear`, during which the input shield is still up. */
+  tailMs: number | null;
+  /** Dwell time per phase, in the order the phases were entered. */
+  phases: readonly SharedTransitionTimingPhase[];
+  /** Set when the session failed; a timeout here explains an apparent snap. */
+  failure: SharedTransitionFailure | null;
+  degraded: boolean;
+}>;
+
+type TimingRecord = {
+  sessionId: number;
+  direction: SharedTransitionDirection;
+  interaction: SharedTransitionInteraction;
+  prearmed: boolean;
+  startedAt: number;
+  phaseEnteredAt: number;
+  phase: SharedTransitionPhase | null;
+  phases: SharedTransitionTimingPhase[];
+  navigatedAt: number | null;
+  readyAt: number | null;
+  motionEndedAt: number | null;
+};
 
 type SessionCallbacks = {
   sessionId: number;
   navigation: NavigationGate;
   failureReported: boolean;
+};
+
+type BeginOptions = {
+  /**
+   * Keep the pan's terminal guard. Public interactive callers are not inside
+   * the package-owned pan and must not inherit its last release.
+   */
+  preserveGestureSettlement?: boolean;
+  /**
+   * Accept an interactive close whose retained END is not parked yet, rearming
+   * it on demand instead of refusing the request.
+   */
+  allowLateRearm?: boolean;
 };
 
 type PendingInteractiveSettlement = {
@@ -163,10 +249,12 @@ function positiveDeadline(value: number | undefined, fallback: number) {
 
 function transitionDuration(
   request: SharedTransitionRequest,
-  elements: readonly ResolvedSharedTransitionElement[]
+  elements: readonly ResolvedSharedTransitionElement[],
+  defaults: { open: number; close: number }
 ) {
   if (elements.length === 0) return 0;
-  const fallback = request.direction === "open" ? 650 : 520;
+  const fallback =
+    request.direction === "open" ? defaults.open : defaults.close;
   if (request.duration == null) return fallback;
   if (!Number.isFinite(request.duration) || request.duration < 0) {
     throw new Error(
@@ -288,6 +376,8 @@ function timeoutFailure(
 export function SharedTransitionProvider({
   children,
   phaseTimeoutMs,
+  openDurationMs,
+  closeDurationMs,
   closeDestinationGraceMs,
   restorationTimeoutMs,
   motion = "timing",
@@ -295,7 +385,15 @@ export function SharedTransitionProvider({
   maxRetainedDepth,
   reducedMotion = "system",
   onFailure,
+  onTiming,
 }: SharedTransitionProviderProps) {
+  const durationDefaults = React.useMemo(
+    () => ({
+      open: positiveDeadline(openDurationMs, DEFAULT_OPEN_DURATION),
+      close: positiveDeadline(closeDurationMs, DEFAULT_CLOSE_DURATION),
+    }),
+    [closeDurationMs, openDurationMs]
+  );
   const [state, dispatch] = React.useReducer(
     sharedTransitionReducer,
     initialSharedTransitionState
@@ -347,13 +445,20 @@ export function SharedTransitionProvider({
   const nextSessionId = React.useRef(1);
   const nextTransitionId = React.useRef(1);
   const motionStarted = React.useRef<number | null>(null);
+  /** Session id whose on-demand rearm was started by the package-owned pan. */
+  const lateRearmOwnedByPan = React.useRef<number | null>(null);
+  const deferredMotionFrame = React.useRef<{
+    sessionId: number;
+    cancel: () => void;
+  } | null>(null);
   const returningCapsule = React.useRef<ReturnCapsule | null>(null);
   const prearmingCapsule = React.useRef<ReturnCapsule | null>(null);
   const captureInvalidationGeneration = React.useRef(0);
   const prearmInvalidationGeneration = React.useRef(0);
-  const pendingPrearmRequest = React.useRef<SharedTransitionRequest | null>(
-    null
-  );
+  const pendingPrearmRequest = React.useRef<{
+    request: SharedTransitionRequest;
+    options: BeginOptions;
+  } | null>(null);
   const pendingInteractiveSettlement =
     React.useRef<PendingInteractiveSettlement | null>(null);
   const rootAncestor = React.useRef<SharedElementNode | null>(null);
@@ -397,6 +502,118 @@ export function SharedTransitionProvider({
     []
   );
 
+  const onTimingRef = React.useRef(onTiming);
+  onTimingRef.current = onTiming;
+  const timing = React.useRef<TimingRecord | null>(null);
+
+  const beginTiming = React.useCallback((session: SharedTransitionSession) => {
+    if (!onTimingRef.current) {
+      timing.current = null;
+      return;
+    }
+    const now = Date.now();
+    timing.current = {
+      sessionId: session.id,
+      direction: session.direction,
+      interaction: session.interaction,
+      prearmed: session.prearmed,
+      startedAt: now,
+      phaseEnteredAt: now,
+      phase: null,
+      phases: [],
+      navigatedAt: null,
+      readyAt: null,
+      motionEndedAt: null,
+    };
+  }, []);
+
+  const markTimingNavigation = React.useCallback((sessionId: number) => {
+    const record = timing.current;
+    // Opens only. An open dispatches navigation from `source-ready`, so the
+    // dispatch genuinely splits its pre-roll in two. A retained close claims
+    // navigation from `committing-navigation`, which `finish-motion` enters
+    // AFTER the flight — stamping there would make `sourceMs` swallow the whole
+    // animation and drive `destinationMs` negative.
+    if (
+      record?.sessionId === sessionId &&
+      record.direction === "open" &&
+      record.navigatedAt == null
+    ) {
+      record.navigatedAt = Date.now();
+    }
+  }, []);
+
+  /** Closes the dwell interval of the phase being left. */
+  const recordTimingPhase = React.useCallback(
+    (sessionId: number, phase: SharedTransitionPhase) => {
+      const record = timing.current;
+      if (record?.sessionId !== sessionId || record.phase === phase) return;
+      const now = Date.now();
+      if (record.phase != null) {
+        record.phases.push({
+          phase: record.phase,
+          ms: now - record.phaseEnteredAt,
+        });
+      }
+      record.phase = phase;
+      record.phaseEnteredAt = now;
+      if (phase === "ready" && record.readyAt == null) record.readyAt = now;
+      // `restoring` is the universal post-motion edge: a completed flight, a
+      // cancelled drag and a failure all pass through it.
+      if (
+        record.motionEndedAt == null &&
+        (phase === "restoring" || phase === "committing-navigation")
+      ) {
+        record.motionEndedAt = now;
+      }
+    },
+    []
+  );
+
+  const emitTiming = React.useCallback((session: SharedTransitionSession) => {
+    const record = timing.current;
+    timing.current = null;
+    const report = onTimingRef.current;
+    if (!report || record?.sessionId !== session.id) return;
+    const now = Date.now();
+    if (record.phase != null) {
+      record.phases.push({
+        phase: record.phase,
+        ms: now - record.phaseEnteredAt,
+      });
+    }
+    const { navigatedAt, readyAt, motionEndedAt, startedAt } = record;
+    const payload: SharedTransitionTiming = {
+      sessionId: record.sessionId,
+      direction: record.direction,
+      interaction: record.interaction,
+      prearmed: record.prearmed,
+      totalMs: now - startedAt,
+      sourceMs: navigatedAt == null ? null : navigatedAt - startedAt,
+      destinationMs:
+        navigatedAt == null || readyAt == null ? null : readyAt - navigatedAt,
+      flightMs:
+        readyAt == null || motionEndedAt == null
+          ? null
+          : motionEndedAt - readyAt,
+      tailMs: motionEndedAt == null ? null : now - motionEndedAt,
+      phases: record.phases,
+      failure: session.failure,
+      degraded: session.degraded,
+    };
+    // Hand the report to a later task. This runs on the line before the clear
+    // that releases the input shield, so a consumer handler that logs,
+    // serializes or ships the payload would extend the very tail it is
+    // measuring — and the library cannot enforce that a handler is cheap.
+    setTimeout(() => {
+      try {
+        report(payload);
+      } catch {
+        // Telemetry must never surface as an app error.
+      }
+    }, 0);
+  }, []);
+
   const invokeImmediate = React.useCallback(
     (
       request: SharedTransitionRequest,
@@ -427,12 +644,16 @@ export function SharedTransitionProvider({
   );
 
   const begin = React.useCallback(
-    (request: SharedTransitionRequest, preserveGestureSettlement = false) => {
+    (request: SharedTransitionRequest, options: BeginOptions = {}) => {
+      const { preserveGestureSettlement = false, allowLateRearm = false } =
+        options;
       if (prearmSessionRef.current) {
         // Idle capture maintenance is invisible and must never eat a valid
-        // navigation tap. Own and coalesce one request, then replay it from the
-        // next committed idle boundary after native has parked/restored.
-        pendingPrearmRequest.current ??= request;
+        // navigation tap or a live drag. Own and coalesce one request, then
+        // replay it — with its original options, so a coalesced pan does not
+        // lose its terminal guard — from the next committed idle boundary
+        // after native has parked/restored.
+        pendingPrearmRequest.current ??= { request, options };
         return true;
       }
       if (locked.current) return false;
@@ -451,7 +672,7 @@ export function SharedTransitionProvider({
           );
         }
         elements = normalizeTransitionElements(request.elements);
-        duration = transitionDuration(request, elements);
+        duration = transitionDuration(request, elements, durationDefaults);
       } catch (error) {
         invokeImmediate(request, {
           code: "invalid-request",
@@ -478,10 +699,16 @@ export function SharedTransitionProvider({
           return true;
         }
         const { capsule } = match;
-        if (request.interaction === "interactive" && !capsule.captureReady) {
-          // Package-owned interactive motion never starts behind an in-flight
-          // capture. The idle prearm will enable it once native has parked a
-          // current END; automatic removals can still use the bounded rearm.
+        if (
+          request.interaction === "interactive" &&
+          !capsule.captureReady &&
+          !allowLateRearm
+        ) {
+          // Callers that need a guaranteed finger-synchronous first frame wait
+          // for the idle prearm to park a current END. `allowLateRearm` opts
+          // into the bounded on-demand rearm instead: the drag starts tracking
+          // from wherever the finger has reached, which is what the package pan
+          // wants — a live finger must never be answered with nothing at all.
           return false;
         }
         const id = nextSessionId.current++;
@@ -498,6 +725,12 @@ export function SharedTransitionProvider({
         returningCapsule.current = capsule;
         pendingInteractiveSettlement.current = null;
         motionStarted.current = null;
+        lateRearmOwnedByPan.current =
+          request.interaction === "interactive" &&
+          !capsule.captureReady &&
+          allowLateRearm
+            ? id
+            : null;
         if (request.interaction !== "interactive") {
           gestureProgress.value = 0;
           gestureTranslationY.value = 0;
@@ -519,17 +752,16 @@ export function SharedTransitionProvider({
         } else {
           interactiveReady.value = 0;
         }
-        dispatch({
-          type: "begin",
-          session: createRetainedCloseSession({
-            id,
-            capsule,
-            duration,
-            motion,
-            interaction: request.interaction ?? "automatic",
-            prearmed: capsule.captureReady,
-          }),
+        const closeSession = createRetainedCloseSession({
+          id,
+          capsule,
+          duration,
+          motion,
+          interaction: request.interaction ?? "automatic",
+          prearmed: capsule.captureReady,
         });
+        beginTiming(closeSession);
+        dispatch({ type: "begin", session: closeSession });
         // Preserve the retained native hosts until the active session exists.
         // React normally batches these updates, but ordering them this way also
         // makes an interrupted render keep the capture alive.
@@ -623,11 +855,14 @@ export function SharedTransitionProvider({
       gestureTranslationY.value = 0;
       gestureBaselineTranslationY.value = 0;
       interactiveReady.value = 0;
+      beginTiming(session);
       dispatch({ type: "begin", session });
       return true;
     },
     [
+      beginTiming,
       capsules,
+      durationDefaults,
       gestureProgress,
       gestureBaselineTranslationY,
       gestureSettled,
@@ -640,17 +875,44 @@ export function SharedTransitionProvider({
     ]
   );
 
-  const canBeginInteractive = React.useCallback(
+  /**
+   * A retained return point exists for this request, so an interactive close
+   * has somewhere to fly back to. It may still need an on-demand rearm, or the
+   * idle prearm may currently own it — see `canBeginInteractive` for the
+   * stricter "can start finger-synchronous right now" question.
+   */
+  const hasInteractiveReturnPoint = React.useCallback(
     (request: SharedTransitionRequest) => {
-      return (
-        !locked.current &&
-        !shouldReduceMotion &&
-        request.direction === "close" &&
-        request.interaction === "interactive" &&
-        findReturnCapsule(capsules, request)?.capsule.captureReady === true
-      );
+      if (
+        shouldReduceMotion ||
+        request.direction !== "close" ||
+        request.interaction !== "interactive"
+      ) {
+        return false;
+      }
+      // The idle prearm takes the capsule out of the pool while it refreshes
+      // the retained END, and holds the coordinator lock for that whole cycle.
+      // `begin` coalesces a request that lands in this window and replays it
+      // from the next idle boundary, so the drag must still be allowed to
+      // start: refusing it is indistinguishable from a broken gesture, and the
+      // window opens on every arrival and after every content invalidation.
+      // Checked before the lock so the commit that starts a prearm cannot
+      // publish a one-render unavailability the pan would then read.
+      const prearming = prearmSession != null ? prearmingCapsule.current : null;
+      if (prearming != null && returnCapsuleMatches(prearming, request)) {
+        return true;
+      }
+      return !locked.current && findReturnCapsule(capsules, request) != null;
     },
-    [capsules, shouldReduceMotion]
+    [capsules, prearmSession, shouldReduceMotion]
+  );
+
+  /** The stricter question: can an interactive close start finger-synchronous? */
+  const canBeginInteractive = React.useCallback(
+    (request: SharedTransitionRequest) =>
+      hasInteractiveReturnPoint(request) &&
+      findReturnCapsule(capsules, request)?.capsule.captureReady === true,
+    [capsules, hasInteractiveReturnPoint]
   );
 
   React.useLayoutEffect(() => {
@@ -663,9 +925,9 @@ export function SharedTransitionProvider({
     ) {
       return;
     }
-    const request = pendingPrearmRequest.current;
+    const pending = pendingPrearmRequest.current;
     pendingPrearmRequest.current = null;
-    begin(request);
+    begin(pending.request, pending.options);
   }, [begin, idleBoundary, prearmSession, session]);
 
   const invalidateReturnCapsule = React.useCallback(
@@ -767,9 +1029,9 @@ export function SharedTransitionProvider({
       owner: RegistrationOwner,
       node: SharedElementNode | null
     ) => {
-      const before = registry.current?.snapshot(routeId)?.ancestor ?? null;
+      const before = registry.current?.peekAncestor(routeId) ?? null;
       registry.current?.registerScene(routeId, owner, node);
-      const after = registry.current?.snapshot(routeId)?.ancestor ?? null;
+      const after = registry.current?.peekAncestor(routeId) ?? null;
       if (before !== after && (!before || !after || !sameNode(before, after))) {
         invalidateMountedReturnCapture(routeId);
       }
@@ -783,11 +1045,11 @@ export function SharedTransitionProvider({
       owner: RegistrationOwner,
       node: SharedElementNode | null
     ) => {
-      const before =
-        registry.current?.snapshot(routeId)?.elements.get(elementId) ?? null;
+      // Peek, not snapshot: this runs once per shared element on the pre-motion
+      // critical path, and a snapshot allocates a Map of the whole route.
+      const before = registry.current?.peekElement(routeId, elementId) ?? null;
       registry.current?.registerElement(routeId, elementId, owner, node);
-      const after =
-        registry.current?.snapshot(routeId)?.elements.get(elementId) ?? null;
+      const after = registry.current?.peekElement(routeId, elementId) ?? null;
       if (before !== after && (!before || !after || !sameNode(before, after))) {
         invalidateMountedReturnCapture(routeId);
       }
@@ -946,7 +1208,14 @@ export function SharedTransitionProvider({
     restorationTimeoutMs,
   ]);
 
-  React.useEffect(() => {
+  // Layout, not passive: destination endpoints are published by ref callbacks
+  // during the commit that mounts the entering route, and every one of them is
+  // a barrier the flight cannot start behind. A passive effect hands native its
+  // ENDs a paint later than it needs to, once per registry bump, straight onto
+  // the pre-roll the user experiences as the transition hesitating.
+  // `sync-destination` returns the same state when nothing changed, so the
+  // dispatch converges in one extra pre-paint render.
+  React.useLayoutEffect(() => {
     if (
       !session ||
       session.retained ||
@@ -977,6 +1246,7 @@ export function SharedTransitionProvider({
       }
       const claim = current.navigation.claim(preferFallback);
       if (!claim) return;
+      markTimingNavigation(sessionId);
       dispatch({
         type: "navigation-dispatched",
         sessionId,
@@ -1002,12 +1272,80 @@ export function SharedTransitionProvider({
         });
       }
     },
-    [reportFailure]
+    [markTimingNavigation, reportFailure]
   );
+
+  // Phase dwell times, recorded from the commit that enters each phase.
+  React.useLayoutEffect(() => {
+    if (!session) return;
+    recordTimingPhase(session.id, session.phase);
+  }, [recordTimingPhase, session]);
 
   const finishMotion = React.useCallback((sessionId: number) => {
     dispatch({ type: "finish-motion", sessionId });
   }, []);
+
+  const cancelDeferredMotionFrame = React.useCallback(() => {
+    const pending = deferredMotionFrame.current;
+    deferredMotionFrame.current = null;
+    pending?.cancel();
+  }, []);
+
+  const startAutomaticMotion = React.useCallback(
+    (
+      sessionId: number,
+      duration: number,
+      sessionMotion: SharedTransitionMotion
+    ) => {
+      progress.value = createProgressAnimation({
+        motion: sessionMotion,
+        duration,
+        reduceMotion: reanimatedReduceMotion(reducedMotion),
+        onComplete: (finished) => {
+          "worklet";
+          if (finished) runOnJS(finishMotion)(sessionId);
+        },
+      });
+    },
+    [finishMotion, progress, reducedMotion]
+  );
+
+  /**
+   * Hands the clock to the frame after the current commit reaches the
+   * compositor. Reanimated timestamps t0 at the first frame the animation is
+   * evaluated on, so an animation started in the same commit that mounts its
+   * overlay burns the head of the flight on frames Fabric has not drawn yet and
+   * the visible remainder plays out compressed — a snap instead of a flight.
+   */
+  const startAutomaticMotionNextFrame = React.useCallback(
+    (
+      sessionId: number,
+      duration: number,
+      sessionMotion: SharedTransitionMotion
+    ) => {
+      cancelDeferredMotionFrame();
+      const frame =
+        globalThis.requestAnimationFrame ??
+        ((callback) => setTimeout(callback, 16));
+      const handle = frame(() => {
+        deferredMotionFrame.current = null;
+        // A cleared, failed or superseded session must not resurrect a clock.
+        if (
+          sessionRef.current?.id !== sessionId ||
+          motionStarted.current !== sessionId
+        ) {
+          return;
+        }
+        startAutomaticMotion(sessionId, duration, sessionMotion);
+      });
+      const cancelFrame = globalThis.cancelAnimationFrame ?? clearTimeout;
+      deferredMotionFrame.current = {
+        sessionId,
+        cancel: () => cancelFrame(handle as never),
+      };
+    },
+    [cancelDeferredMotionFrame, startAutomaticMotion]
+  );
 
   React.useLayoutEffect(() => {
     if (!session) return;
@@ -1029,38 +1367,55 @@ export function SharedTransitionProvider({
     motionStarted.current = sessionId;
     dispatch({ type: "start-motion", sessionId });
     if (session.interaction === "interactive") {
-      if (!session.prearmed) {
-        // Automatic callers may still opt into a bounded on-demand rearm. Its
-        // first visible frame is continuous, while the package-owned gesture
-        // only activates prearmed captures and never takes this late path.
+      if (session.prearmed) return;
+      // The rearm has just made the retained END current, so this is where an
+      // on-demand interactive close gets its clock.
+      if (lateRearmOwnedByPan.current === sessionId) {
+        // The package pan accumulated real translation while the capture was
+        // refreshing. Publish it, so the surface catches up to the finger and
+        // stays under it. Rebaselining here instead leaves it trailing the
+        // finger by the distance dragged during the rearm for the whole drag.
         scheduleOnUI(
-          anchorInteractiveDismissProgress,
-          gestureTranslationY,
+          activatePrearmedDismissProgress,
+          gestureProgress,
           gestureBaselineTranslationY,
           progress,
-          interactiveReady
+          interactiveReady,
+          gestureSettled
         );
+        return;
       }
+      // A public interactive caller drives its own absolute position, and the
+      // pan's accumulated progress means nothing to it. Anchor to the current
+      // translation so its first visible frame is continuous.
+      scheduleOnUI(
+        anchorInteractiveDismissProgress,
+        gestureTranslationY,
+        gestureBaselineTranslationY,
+        progress,
+        interactiveReady,
+        gestureSettled
+      );
       return;
     }
-    progress.value = createProgressAnimation({
-      motion: sessionMotion,
-      duration,
-      reduceMotion: reanimatedReduceMotion(reducedMotion),
-      onComplete: (finished) => {
-        "worklet";
-        if (finished) runOnJS(finishMotion)(sessionId);
-      },
-    });
+    if (session.retained && session.prearmed) {
+      // A prearmed retained close is born in `ready` (capsule.ts), so this is
+      // the very commit that first publishes the session's overlay props. Give
+      // Fabric that frame before the clock starts.
+      startAutomaticMotionNextFrame(sessionId, duration, sessionMotion);
+      return;
+    }
+    startAutomaticMotion(sessionId, duration, sessionMotion);
   }, [
-    finishMotion,
     gestureBaselineTranslationY,
+    gestureSettled,
     gestureTranslationY,
     interactiveReady,
     invokeNavigation,
     progress,
-    reducedMotion,
     session,
+    startAutomaticMotion,
+    startAutomaticMotionNextFrame,
   ]);
 
   const finishRecordedInteractiveSettlement = React.useCallback(() => {
@@ -1235,19 +1590,29 @@ export function SharedTransitionProvider({
   // The gesture object must not be replaced after activation. Keep its JS
   // bridge callbacks stable and read the current coordinator values via refs.
   const beginRef = React.useRef(begin);
-  const canBeginInteractiveRef = React.useRef(canBeginInteractive);
+  const hasInteractiveReturnPointRef = React.useRef(hasInteractiveReturnPoint);
   beginRef.current = begin;
-  canBeginInteractiveRef.current = canBeginInteractive;
+  hasInteractiveReturnPointRef.current = hasInteractiveReturnPoint;
 
   const beginRegisteredDismiss = React.useCallback(() => {
     const registration = dismissRegistrationRef.current?.value;
+    // The pan has already activated on the UI thread, so the return point only
+    // has to exist. An unparked END rearms on demand rather than dropping the
+    // drag the user is still holding.
     if (
       !registration ||
-      !canBeginInteractiveRef.current(registration.request)
+      !hasInteractiveReturnPointRef.current(registration.request)
     ) {
       return;
     }
-    if (!beginRef.current(registration.request, true)) return;
+    if (
+      !beginRef.current(registration.request, {
+        preserveGestureSettlement: true,
+        allowLateRearm: true,
+      })
+    ) {
+      return;
+    }
 
     // onEnd may reach the JS queue before React commits the new session. The
     // UI-thread intent is authoritative, so preserve it for the first
@@ -1285,13 +1650,14 @@ export function SharedTransitionProvider({
       );
       const duration = transitionDuration(
         dismissRegistration.value.request,
-        elements
+        elements,
+        durationDefaults
       );
       return duration > 0 ? duration : null;
     } catch {
       return null;
     }
-  }, [dismissRegistration]);
+  }, [dismissRegistration, durationDefaults]);
   const dismissDistance = dismissRegistration?.value.distance ?? 1;
   const validDismissDistance =
     Number.isFinite(dismissDistance) && dismissDistance > 0;
@@ -1300,10 +1666,17 @@ export function SharedTransitionProvider({
     (session.phase === "rearming" ||
       session.phase === "ready" ||
       session.phase === "interacting");
-  const dismissGestureEnabled =
+  const dismissGestureRegistered =
     dismissRegistration != null &&
     dismissTransitionDuration != null &&
-    validDismissDistance &&
+    validDismissDistance;
+  /** The drag may start. Its first frame may still need an on-demand rearm. */
+  const dismissGestureEnabled =
+    dismissGestureRegistered &&
+    hasInteractiveReturnPoint(dismissRegistration.value.request);
+  /** The retained END is parked, so the first frame is already finger-synchronous. */
+  const dismissGesturePrearmed =
+    dismissGestureRegistered &&
     canBeginInteractive(dismissRegistration.value.request);
   const dismissScrollOffset = dismissRegistration?.value.scrollOffset;
   React.useLayoutEffect(() => {
@@ -1317,11 +1690,12 @@ export function SharedTransitionProvider({
     }
     // Publish availability after every scalar the UI worklet snapshots.
     gestureAvailable.value = dismissGestureEnabled ? 1 : 0;
-    gestureCaptureReady.value = dismissGestureEnabled ? 1 : 0;
+    gestureCaptureReady.value = dismissGesturePrearmed ? 1 : 0;
   }, [
     activeInteractiveSession,
     dismissDistance,
     dismissGestureEnabled,
+    dismissGesturePrearmed,
     dismissTransitionDuration,
     gestureAvailable,
     gestureCaptureReady,
@@ -1381,7 +1755,11 @@ export function SharedTransitionProvider({
           // (designed to disambiguate activation) may fail the live drag the
           // user is still holding.
           if (gestureActivated.value !== 0) return;
-          if (gestureAvailable.value !== 1 || gestureCaptureReady.value !== 1) {
+          // Only a missing or disabled registration fails the touch. An
+          // unparked capture (`gestureCaptureReady === 0`) still activates and
+          // rearms on demand — failing here is what makes a downward drag do
+          // nothing at all right after arriving, or after any scroll.
+          if (gestureAvailable.value !== 1) {
             stateManager.fail();
             return;
           }
@@ -1403,7 +1781,14 @@ export function SharedTransitionProvider({
               stateManager.activate();
               runOnJS(beginRegisteredDismiss)();
             }
-          } else if (deltaY < -6 || Math.abs(deltaX) > 12) {
+          } else if (
+            deltaY < -6 ||
+            (Math.abs(deltaX) > 12 && Math.abs(deltaX) > Math.abs(deltaY))
+          ) {
+            // Release the touch for scrolling or a horizontal swipe, but judge
+            // it by direction rather than an absolute lateral budget: a thumb
+            // arcs, and 12px of drift on a mostly-downward drag used to kill a
+            // dismiss the user had clearly started.
             stateManager.fail();
           }
         })
@@ -1548,6 +1933,7 @@ export function SharedTransitionProvider({
       reportFailure(session.failure);
     }
     if (session.phase === "restoring") {
+      cancelDeferredMotionFrame();
       cancelAnimation(progress);
       // A failed session still settles the route composition onto its requested
       // destination. Navigation (when it has not already happened) is claimed
@@ -1557,7 +1943,7 @@ export function SharedTransitionProvider({
           ? 0
           : 1;
     }
-  }, [progress, reportFailure, session]);
+  }, [cancelDeferredMotionFrame, progress, reportFailure, session]);
 
   React.useEffect(() => {
     if (
@@ -1682,9 +2068,10 @@ export function SharedTransitionProvider({
       // UI has already parked the shared clock and disabled interactive writes.
       // Release the acceptance lock at the same boundary as the public phase.
       locked.current = false;
+      emitTiming(completed);
       dispatch({ type: "clear", sessionId });
     },
-    []
+    [emitTiming]
   );
 
   const scheduleIdleProgressReset = React.useCallback(
@@ -1772,6 +2159,7 @@ export function SharedTransitionProvider({
 
   React.useEffect(
     () => () => {
+      cancelDeferredMotionFrame();
       cancelAnimation(progress);
       pendingIdleProgressReset.current = null;
       interactiveReady.value = 0;
@@ -1780,7 +2168,7 @@ export function SharedTransitionProvider({
       pendingPrearmRequest.current = null;
       idleCallbacks.clear();
     },
-    [idleCallbacks, interactiveReady, progress]
+    [cancelDeferredMotionFrame, idleCallbacks, interactiveReady, progress]
   );
 
   const sceneRole = React.useCallback(
@@ -1848,6 +2236,14 @@ export function SharedTransitionProvider({
     ]
   );
 
+  // Deliberately excludes everything session-derived, so a phase transition
+  // never re-renders the destination's shared elements.
+  const registrationContext =
+    React.useMemo<CoordinatorRegistrationContextValue>(
+      () => ({ registerElement }),
+      [registerElement]
+    );
+
   const onRootAncestor = React.useCallback((node: SharedElementNode | null) => {
     rootAncestor.current = node;
   }, []);
@@ -1883,108 +2279,111 @@ export function SharedTransitionProvider({
 
   return (
     <CoordinatorContext.Provider value={context}>
-      <GestureDetector gesture={dismissGesture}>
-        <PrimitiveSharedElement onNode={onRootAncestor} style={styles.fill}>
-          <View style={styles.fill}>
-            <PrimitiveSharedElement
-              captureMode="hierarchy"
-              onNode={onRootSnapshot}
-              style={styles.fill}
-            >
-              <View
-                style={[
-                  styles.fill,
-                  backgroundColor !== "transparent"
-                    ? { backgroundColor }
-                    : null,
-                ]}
-                pointerEvents={blocking ? "none" : "auto"}
-                accessibilityElementsHidden={session != null}
-                importantForAccessibility={
-                  session ? "no-hide-descendants" : "auto"
-                }
+      <CoordinatorRegistrationContext.Provider value={registrationContext}>
+        <GestureDetector gesture={dismissGesture}>
+          <PrimitiveSharedElement onNode={onRootAncestor} style={styles.fill}>
+            <View style={styles.fill}>
+              <PrimitiveSharedElement
+                captureMode="hierarchy"
+                onNode={onRootSnapshot}
+                style={styles.fill}
               >
-                {children}
-              </View>
-            </PrimitiveSharedElement>
-            {renderedElements.length > 0 ? (
-              <TransitionOverlay blocking={blocking}>
-                {renderedElements.map(({ element, ownership }) => {
-                  const sessionOwned = ownership === "session";
-                  const prearmOwned = ownership === "prearm";
-                  const captureSession = sessionOwned
-                    ? session
-                    : prearmOwned
-                    ? prearmSession
-                    : null;
-                  return (
-                    <ReanimatedSharedElementTransition
-                      key={element.transitionId}
-                      progress={
-                        !sessionOwned
-                          ? dormantProgress
-                          : session?.direction === "close"
-                          ? reverseProgress
-                          : progress
-                      }
-                      transitionId={element.transitionId}
-                      active={
-                        captureSession != null &&
-                        isTransitionElementCaptureActive(
-                          captureSession,
-                          element
-                        )
-                      }
-                      retainCapture
-                      refreshRetainedEnd={
-                        prearmOwned ||
-                        (sessionOwned &&
-                          session?.retained === true &&
-                          session.prearmed !== true)
-                      }
-                      moveContent={
-                        prearmOwned ||
-                        (sessionOwned && session?.direction === "close")
-                          ? "end"
-                          : "start"
-                      }
-                      // The immutable backdrop is already an opaque staging
-                      // plane at progress zero, and semantic leases were acquired
-                      // before it was captured. Never conceal its root host:
-                      // doing so also hides the newly mounted destination subtree
-                      // and produces a bare provider-background frame before
-                      // motion. Ordinary shared endpoints still conceal START.
-                      concealStart={element.kind !== "backdrop"}
-                      concealEnd={element.kind !== "backdrop"}
-                      start={element.start}
-                      end={element.end ?? undefined}
-                      animation={
-                        session?.degraded && !element.end
-                          ? "fade-out"
-                          : element.config.animation ?? "move"
-                      }
-                      resize={element.config.resize ?? "auto"}
-                      align={element.config.align ?? "auto"}
-                      debug={element.config.debug}
-                      onLifecycle={(event) => {
-                        if (!captureSession) return;
-                        const lifecycleDispatch = prearmOwned
-                          ? prearmDispatch
-                          : dispatch;
-                        lifecycleDispatch({
-                          type: "lifecycle",
-                          sessionId: captureSession.id,
-                          event: event.nativeEvent as SharedTransitionLifecycle,
-                        });
-                      }}
-                    />
-                  );
-                })}
-              </TransitionOverlay>
-            ) : null}
-          </View>
-        </PrimitiveSharedElement>
-      </GestureDetector>
+                <View
+                  style={[
+                    styles.fill,
+                    backgroundColor !== "transparent"
+                      ? { backgroundColor }
+                      : null,
+                  ]}
+                  pointerEvents={blocking ? "none" : "auto"}
+                  accessibilityElementsHidden={session != null}
+                  importantForAccessibility={
+                    session ? "no-hide-descendants" : "auto"
+                  }
+                >
+                  {children}
+                </View>
+              </PrimitiveSharedElement>
+              {renderedElements.length > 0 ? (
+                <TransitionOverlay blocking={blocking}>
+                  {renderedElements.map(({ element, ownership }) => {
+                    const sessionOwned = ownership === "session";
+                    const prearmOwned = ownership === "prearm";
+                    const captureSession = sessionOwned
+                      ? session
+                      : prearmOwned
+                      ? prearmSession
+                      : null;
+                    return (
+                      <ReanimatedSharedElementTransition
+                        key={element.transitionId}
+                        progress={
+                          !sessionOwned
+                            ? dormantProgress
+                            : session?.direction === "close"
+                            ? reverseProgress
+                            : progress
+                        }
+                        transitionId={element.transitionId}
+                        active={
+                          captureSession != null &&
+                          isTransitionElementCaptureActive(
+                            captureSession,
+                            element
+                          )
+                        }
+                        retainCapture
+                        refreshRetainedEnd={
+                          prearmOwned ||
+                          (sessionOwned &&
+                            session?.retained === true &&
+                            session.prearmed !== true)
+                        }
+                        moveContent={
+                          prearmOwned ||
+                          (sessionOwned && session?.direction === "close")
+                            ? "end"
+                            : "start"
+                        }
+                        // The immutable backdrop is already an opaque staging
+                        // plane at progress zero, and semantic leases were acquired
+                        // before it was captured. Never conceal its root host:
+                        // doing so also hides the newly mounted destination subtree
+                        // and produces a bare provider-background frame before
+                        // motion. Ordinary shared endpoints still conceal START.
+                        concealStart={element.kind !== "backdrop"}
+                        concealEnd={element.kind !== "backdrop"}
+                        start={element.start}
+                        end={element.end ?? undefined}
+                        animation={
+                          session?.degraded && !element.end
+                            ? "fade-out"
+                            : element.config.animation ?? "move"
+                        }
+                        resize={element.config.resize ?? "auto"}
+                        align={element.config.align ?? "auto"}
+                        debug={element.config.debug}
+                        onLifecycle={(event) => {
+                          if (!captureSession) return;
+                          const lifecycleDispatch = prearmOwned
+                            ? prearmDispatch
+                            : dispatch;
+                          lifecycleDispatch({
+                            type: "lifecycle",
+                            sessionId: captureSession.id,
+                            event:
+                              event.nativeEvent as SharedTransitionLifecycle,
+                          });
+                        }}
+                      />
+                    );
+                  })}
+                </TransitionOverlay>
+              ) : null}
+            </View>
+          </PrimitiveSharedElement>
+        </GestureDetector>
+      </CoordinatorRegistrationContext.Provider>
     </CoordinatorContext.Provider>
   );
 }

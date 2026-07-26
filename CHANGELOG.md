@@ -9,6 +9,104 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 
 ### Fixed
 
+- Registering shared elements no longer costs a route snapshot per read.
+  `registerScene`/`registerElement` compared identity by materializing a
+  `RouteSnapshot` — which allocates a `Map` of every element in the route —
+  twice per call, once before and once after. Registration runs once per shared
+  element and sits on the pre-motion critical path, so mounting a scene was
+  quadratic in its own element count: a destination with 90 shared elements paid
+  tens of thousands of `Map` insertions, and hundreds of `Map` allocations, in
+  the window the user experiences as the transition hesitating. Both reads are
+  now O(1) via `SharedElementRegistry.peekAncestor`/`peekElement`, which mirror
+  what a snapshot exposes for one key.
+- `SharedElement` no longer re-renders on every phase transition.
+  `CoordinatorContextValue` necessarily changes identity whenever the session
+  phase, direction, failure or `sceneRole` changes, and every element subscribed
+  to it — so an opening's ~8 phase transitions re-rendered every shared element
+  on the destination, again inside the pre-roll. Elements now subscribe to a new
+  `CoordinatorRegistrationContext` that is stable for the provider's lifetime.
+
+  A consumer that renders `SharedElement` under a hand-built
+  `CoordinatorContext.Provider` (rather than under `Provider`) must now also
+  provide `CoordinatorRegistrationContext`.
+
+### Added
+
+- `SharedTransitionProvider` accepts `onTiming`, which reports once per session
+  where that session's time went: `sourceMs` (source captures plus the source
+  whole-window residual, before navigation), `destinationMs` (the destination
+  screen's first render, its endpoint captures, and the destination
+  whole-window residual), `flightMs` (the only interval the user sees moving),
+  `tailMs` (post-motion, with the input shield still up), per-phase dwell times,
+  and the failure code when one occurred. It costs nothing when unset — no
+  timestamps are taken and no objects are built.
+
+  `sourceMs` and `destinationMs` are null on every close, and on any session
+  that failed before dispatching navigation: only an open dispatches from
+  `source-ready`, where the dispatch genuinely splits the pre-roll. The report
+  is delivered on a later task than the one that clears the session, so a
+  handler cannot extend the `tailMs` it is reporting.
+
+  This exists because a stall before motion and a phase timeout are visually
+  indistinguishable: both present as dead time followed by the screen simply
+  being there, and they have unrelated fixes. Measure before attributing a slow
+  transition to the clock.
+
+## [4.0.0-rc.10] - 2026-07-25
+
+### Changed
+
+- Automatic flights are critically damped and use an emphasized-decelerate
+  timing curve. An underdamped spring reached its target well before `duration`
+  elapsed and `overshootClamping` ended the animation at that first arrival, so
+  the visible flight was materially shorter than the one the caller asked for —
+  a card-to-screen expansion read as a snap rather than an expand. The timing
+  branch had the same problem for a different reason: `(0.22, 1, 0.36, 1)` puts
+  roughly 40% of the travel in the first 10% of the duration. The clock is now
+  monotonic, so `duration` is what the user sees.
+- Default flight durations are 440ms (open) and 360ms (close), down from 650 and
+  520. The previous values were chosen against a curve that never spent them.
+- `SharedTransitionProvider` accepts `openDurationMs` and `closeDurationMs` so
+  this can be tuned per app without a release.
+
+### Fixed
+
+- Interactive dismissal no longer refuses a live finger while its retained
+  capture is unparked. Availability now distinguishes "a return point exists"
+  from "its END is already parked": the former activates the pan and rearms on
+  demand, the latter is finger-synchronous from the first frame. Previously the
+  pan hard-failed its first move sample unless an invisible capture cycle
+  happened to have finished, which made drag-to-dismiss silently dead for the
+  first frames after every arrival, for the whole of every content
+  invalidation, and after any scroll away from the top.
+- A drag that lands while the idle prearm owns the coordinator lock is
+  activated and replayed with its original options instead of being dropped, so
+  a coalesced pan keeps its terminal guard.
+- An on-demand rearm publishes the translation the finger accumulated while the
+  capture was refreshing, so the surface catches up to the finger instead of
+  trailing it by that distance for the rest of the drag.
+- A retained capsule still matches its close descriptor when an `optionalSource`
+  element was trimmed at open time. An opening retains only what it captured
+  while the close descriptor is written once for the full element list, so any
+  entity with a virtualized or overflowed endpoint — an avatar past a stack's
+  visible limit, a recycled row — had interactive dismissal permanently
+  disabled.
+- The dismiss pan judges a lateral drift by direction rather than an absolute
+  12px budget, so an arcing thumb no longer kills a clearly downward drag.
+- A prearmed retained close no longer starts its clock in the same commit that
+  first publishes its overlay props. Reanimated timestamps t0 at first
+  evaluation, so the head of that flight was spent on frames Fabric had not
+  drawn yet and the visible remainder played out compressed.
+- Destination endpoints reach the reducer from a layout effect rather than a
+  passive one, removing a paint per registry publication from the pre-motion
+  critical path.
+- `@hwhh/react-native-shared-element` is documented as `0.9.0-rc0-fabric.8`
+  throughout, matching the manifest.
+
+## [4.0.0-rc.9] - 2026-07-21
+
+### Fixed
+
 - The dismiss pan no longer fails itself one commit after activation. Gesture
   availability now only gates *starting* a drag: once the pan has activated,
   `begin()` locking the session (which recomputes `canBeginInteractive()` to

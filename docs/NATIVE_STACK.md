@@ -19,7 +19,7 @@ The division of responsibility is deliberate:
 ## Requirements
 
 - React Native 0.86 with Fabric enabled.
-- `@hwhh/react-native-shared-element 0.9.0-rc0-fabric.7` with the exact endpoint lifecycle protocol, hierarchy backdrop capture, and `./reanimated` entry point.
+- `@hwhh/react-native-shared-element 0.9.0-rc0-fabric.8` with the exact endpoint lifecycle protocol, hierarchy backdrop capture, and `./reanimated` entry point.
 - `react-native-gesture-handler >=2.28` for the package-owned downward dismiss gesture.
 - `react-native-reanimated >=4.5 <5` and `react-native-worklets >=0.10.1 <1`.
 - A native-stack route whose competing navigator animation and interactive gesture are disabled while this coordinator
@@ -416,15 +416,65 @@ stale branches safely.
 Duplicate `Scene` route ids or duplicate `SharedElement` ids within one mounted scene throw immediately. Registration
 ownership tokens make late ref cleanup idempotent and prevent an old component from unregistering a newer mount.
 
+## Measuring a transition
+
+An opening is mostly invisible. Before motion can start, the coordinator serializes the source element captures, a
+whole-window residual raster of the source, the navigation dispatch and the destination screen's entire first render, the
+destination element captures, and a second whole-window residual raster. Only after all of that does the clock start. So
+when an expansion "feels laggy", the question is always *which* of those terms is large — and a phase timeout produces
+dead time followed by an instant jump to the end state, which looks the same as a slow-but-working transition and has a
+completely different cause.
+
+`onTiming` answers that in one run and costs nothing when unset:
+
+```tsx
+<Provider
+  onTiming={(timing) => {
+    console.log(
+      `${timing.direction} ${timing.sessionId}: source ${timing.sourceMs}ms + ` +
+        `destination ${timing.destinationMs}ms pre-roll, flight ${timing.flightMs}ms, ` +
+        `tail ${timing.tailMs}ms` +
+        (timing.failure ? ` FAILED ${timing.failure.code}` : ""),
+      timing.phases
+    );
+  }}
+>
+  {/* navigation container */}
+</Provider>
+```
+
+Read it as follows. `sourceMs + destinationMs` is the pre-roll, and none of it moves. `flightMs` is the only interval the
+user sees animating; if it is much shorter than the configured duration, the clock ended early. `tailMs` is time after
+the motion finished during which the input shield is still up, so the screen looks arrived but rejects touches. `phases`
+gives the dwell time of each phase in order, which is how you find a single slow capture barrier — note that
+`capturing-backdrop` appears **twice** on an open, once per whole-window raster. A non-null `failure` means you are
+looking at the degradation path, not the animation.
+
+`sourceMs` and `destinationMs` are **null on every close**, and on any session that failed before dispatching
+navigation. Only an open dispatches navigation from `source-ready`, where it genuinely splits the pre-roll in two; a
+retained close claims navigation from `committing-navigation`, which is entered *after* the flight, so there is no
+pre-roll there to divide. `totalMs`, `flightMs`, `tailMs` and `phases` are meaningful in both directions.
+
+The report is delivered on a later task than the one that clears the session, so a handler that logs, serializes or
+ships the payload cannot extend the `tailMs` it is reporting. Idle prearm sessions are capture maintenance rather than
+transitions and are never reported.
+
 ## Reduced motion, deadlines, and failures
 
 System Reduce Motion is the default. The provider listens for accessibility changes and passes the selected policy to
 its Reanimated clock. `reducedMotion="always"` and `reducedMotion="never"` are available for deterministic app policy
 and tests.
 
-`motion="timing"` is the compatibility default. `motion="spring"` selects a duration-based, overshoot-clamped spring
-for the whole session: route composition and every shared element still consume the same scalar clock. The provider
-snapshots this policy at `begin`, so a prop update cannot mix timing and spring motion during one transition.
+`motion="timing"` is the compatibility default. `motion="spring"` selects a duration-based, critically damped,
+overshoot-clamped spring for the whole session: route composition and every shared element still consume the same scalar
+clock. The provider snapshots this policy at `begin`, so a prop update cannot mix timing and spring motion during one
+transition.
+
+Both clocks are monotonic, so a flight lasts the duration it was given. A request without an explicit `duration` uses
+`openDurationMs` (default 440 ms) or `closeDurationMs` (default 360 ms) from the provider — the tuning knob for how an
+expansion reads, without a release. Underdamping is deliberately not offered: an underdamped spring reaches its target
+before its duration elapses and `overshootClamping` ends the animation there, so the motion the user sees is shorter
+than the motion that was configured, and a card-to-screen expansion reads as a snap.
 For the package-owned dismiss gesture, finger-up transfers that same clock
 directly into its terminal animation on the UI runtime. JavaScript records the
 commit or cancellation but cannot delay the visible settle.

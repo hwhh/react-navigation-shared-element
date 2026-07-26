@@ -74,16 +74,40 @@ export type SharedTransitionController = Pick<
   isRunning: boolean;
 };
 
+/**
+ * The registration-only view of the coordinator, stable for the provider's
+ * lifetime.
+ *
+ * `CoordinatorContextValue` necessarily changes identity on every phase
+ * transition, because it carries `phase`, `direction`, `failure` and the
+ * session-derived `sceneRole`. Every `SharedElement` subscribing to that would
+ * re-render each of the ~8 phase transitions an opening passes through — and a
+ * content-heavy destination mounts dozens of them, all inside the window before
+ * the transition can start moving. Elements only ever need to register, so they
+ * subscribe here instead and re-render zero times per flight.
+ */
+export type CoordinatorRegistrationContextValue = Pick<
+  CoordinatorContextValue,
+  "registerElement"
+>;
+
 export const CoordinatorContext =
   React.createContext<CoordinatorContextValue | null>(null);
+export const CoordinatorRegistrationContext =
+  React.createContext<CoordinatorRegistrationContextValue | null>(null);
 export const SceneContext = React.createContext<string | null>(null);
+
+const MISSING_PROVIDER =
+  "Native-stack shared transition components require SharedTransitionProvider";
 
 export function useCoordinator() {
   const context = React.useContext(CoordinatorContext);
-  if (!context) {
-    throw new Error(
-      "Native-stack shared transition components require SharedTransitionProvider"
-    );
-  }
+  if (!context) throw new Error(MISSING_PROVIDER);
+  return context;
+}
+
+export function useElementRegistration() {
+  const context = React.useContext(CoordinatorRegistrationContext);
+  if (!context) throw new Error(MISSING_PROVIDER);
   return context;
 }

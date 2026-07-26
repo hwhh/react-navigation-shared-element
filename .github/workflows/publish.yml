@@ -15,7 +15,10 @@ concurrency:
 
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    # Isolated local runners, mirroring hwhh/CoPAYApp#28: GitHub-hosted runners
+    # are not dispatched for this account, so ubuntu-latest jobs completed in
+    # ~3s with no runner assigned and no steps executed.
+    runs-on: ["self-hosted", "linux", "x64", "ci"]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -30,7 +33,7 @@ jobs:
       - run: corepack enable
       - run: yarn install --immutable --mode=skip-build
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN || github.token }}
+          NODE_AUTH_TOKEN: ${{ secrets.SHARED_ELEMENT_TOKEN || secrets.GH_PACKAGES_TOKEN || github.token }}
       - name: Verify tag matches package version
         shell: bash
         run: |

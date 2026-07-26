@@ -28,7 +28,7 @@ jest.mock("react-native-reanimated", () => ({
 describe("native-stack motion policy", () => {
   beforeEach(() => jest.clearAllMocks());
 
-  it("uses one bounded duration spring configuration", () => {
+  it("uses one critically damped duration spring configuration", () => {
     const onComplete = jest.fn();
 
     expect(
@@ -40,12 +40,15 @@ describe("native-stack motion policy", () => {
         onComplete,
       })
     ).toBe(1);
+    // An underdamped ratio arrives early and `overshootClamping` ends the
+    // animation there, so the visible flight would be much shorter than the
+    // requested duration — the expansion reads as a snap.
     expect(withSpring).toHaveBeenCalledWith(
       1,
       {
         duration: 420,
         velocity: 1.5,
-        dampingRatio: 0.87,
+        dampingRatio: 1,
         overshootClamping: true,
         reduceMotion: ReduceMotion.Never,
       },
@@ -55,7 +58,7 @@ describe("native-stack motion policy", () => {
     expect(motionDurationUpperBound("spring", 420)).toBe(630);
   });
 
-  it("retains the compatibility timing curve and deadline", () => {
+  it("uses an emphasized-decelerate timing curve and deadline", () => {
     const onComplete = jest.fn();
 
     createProgressAnimation({
@@ -65,7 +68,7 @@ describe("native-stack motion policy", () => {
       onComplete,
     });
 
-    expect(Easing.bezier).toHaveBeenCalledWith(0.22, 1, 0.36, 1);
+    expect(Easing.bezier).toHaveBeenCalledWith(0.05, 0.7, 0.1, 1);
     expect(withTiming).toHaveBeenCalledWith(
       1,
       {

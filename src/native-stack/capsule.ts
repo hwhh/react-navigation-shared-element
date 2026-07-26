@@ -105,12 +105,22 @@ export function returnCapsuleMatches(
   const opening = capsule.elements.filter(
     (element) => element.kind === "element"
   );
-  return (
-    opening.length === closing.length &&
-    opening.every((element, index) =>
-      sameConfig(element.config, closing[index])
-    )
-  );
+  // An opening drops every element whose source was not mounted, and retains
+  // only what it actually captured. A close descriptor is written once, for the
+  // full element list, so a strict ordinal comparison would permanently refuse
+  // the return point of any entity whose virtualized or overflowed endpoints
+  // (an avatar past a stack's visible limit, a recycled row) were absent at
+  // open time. Skip the closing entries that declared themselves optional and
+  // require an exact ordered match for everything that was captured.
+  let index = 0;
+  for (const element of closing) {
+    if (index < opening.length && sameConfig(opening[index].config, element)) {
+      index += 1;
+      continue;
+    }
+    if (!element.optionalSource) return false;
+  }
+  return index === opening.length;
 }
 
 export function findReturnCapsule(

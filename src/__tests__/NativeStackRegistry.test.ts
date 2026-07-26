@@ -96,4 +96,58 @@ describe("native-stack exact node registry", () => {
     registry.registerScene("list", oldOwner, null);
     expect(registry.snapshot("list")?.ancestor).toEqual(node(1_002, 1));
   });
+
+  it("peeks the same values a snapshot exposes, for every key state", () => {
+    const registry = new SharedElementRegistry();
+    const owner = {};
+
+    // No route at all.
+    expect(registry.peekAncestor("detail")).toBeNull();
+    expect(registry.peekElement("detail", "card")).toBeNull();
+
+    // An element registered before its scene is invisible to `snapshot`, which
+    // returns null without a scene — `peekElement` must agree, or the provider
+    // would see a spurious identity change and invalidate a live capture.
+    registry.registerElement("detail", "card", owner, node(2_001, 1));
+    expect(registry.snapshot("detail")).toBeNull();
+    expect(registry.peekAncestor("detail")).toBeNull();
+    expect(registry.peekElement("detail", "card")).toBeNull();
+
+    registry.registerScene("detail", owner, node(2_000, 1));
+    expect(registry.peekAncestor("detail")).toBe(
+      registry.snapshot("detail")!.ancestor
+    );
+    expect(registry.peekElement("detail", "card")).toBe(
+      registry.snapshot("detail")!.elements.get("card")
+    );
+
+    // A key that was never registered, and one that was removed.
+    expect(registry.peekElement("detail", "absent")).toBeNull();
+    registry.registerElement("detail", "card", owner, null);
+    expect(registry.peekElement("detail", "card")).toBeNull();
+    expect(registry.snapshot("detail")!.elements.get("card")).toBeUndefined();
+  });
+
+  it("reads one element without materializing the whole route", () => {
+    const registry = new SharedElementRegistry();
+    const owner = {};
+    registry.registerScene("detail", owner, node(3_000, 1));
+    for (let index = 0; index < 200; index += 1) {
+      registry.registerElement(
+        "detail",
+        `card:${index}`,
+        owner,
+        node(4_000 + index, 1)
+      );
+    }
+
+    const snapshotSpy = jest.spyOn(registry, "snapshot");
+    // Registration reads before and after through peek. A snapshot per read
+    // costs O(route size) and would make mounting a scene quadratic in its own
+    // element count, on the pre-motion critical path.
+    expect(registry.peekElement("detail", "card:199")).toEqual(node(4_199, 1));
+    expect(registry.peekAncestor("detail")).toEqual(node(3_000, 1));
+    expect(snapshotSpy).not.toHaveBeenCalled();
+    snapshotSpy.mockRestore();
+  });
 });
