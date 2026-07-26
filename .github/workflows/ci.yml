@@ -35,5 +35,5 @@ jobs:
         env:
           # Grant this repository read access to the private core package, or
           # provide a classic PAT with read:packages as GH_PACKAGES_TOKEN.
-          NODE_AUTH_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN || github.token }}
+          NODE_AUTH_TOKEN: ${{ secrets.SHARED_ELEMENT_TOKEN || secrets.GH_PACKAGES_TOKEN || github.token }}
       - run: yarn verify
