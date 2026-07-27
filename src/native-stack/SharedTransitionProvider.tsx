@@ -609,7 +609,10 @@ export function SharedTransitionProvider({
       sessionId: session.id,
       direction: session.direction,
       interaction: session.interaction,
-      prearmed: session.prearmed,
+      // `prearmed` is optional on a session but reported as a definite boolean:
+      // a consumer bucketing by it should not have to treat absent and false as
+      // different cases.
+      prearmed: session.prearmed === true,
       startedAt: now,
       phaseEnteredAt: now,
       phase: null,
