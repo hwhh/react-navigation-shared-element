@@ -15,10 +15,7 @@ concurrency:
 
 jobs:
   verify:
-    # Isolated local runners, mirroring hwhh/CoPAYApp#28: GitHub-hosted runners
-    # are not dispatched for this account, so ubuntu-latest jobs completed in
-    # ~3s with no runner assigned and no steps executed.
-    runs-on: ["self-hosted", "linux", "x64", "ci"]
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
