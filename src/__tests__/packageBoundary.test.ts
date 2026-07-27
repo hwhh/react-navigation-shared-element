@@ -108,7 +108,7 @@ describe("package boundary", () => {
       access: "restricted",
       registry: "https://npm.pkg.github.com",
     });
-    expect(manifest.version).toBe("4.0.0-rc.10");
+    expect(manifest.version).toBe("4.0.0-rc.11");
     expect(manifest.repository.url).toContain(
       "hwhh/react-navigation-shared-element"
     );

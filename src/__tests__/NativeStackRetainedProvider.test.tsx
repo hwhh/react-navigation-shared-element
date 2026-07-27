@@ -1626,6 +1626,86 @@ describe("retained interactive card lifecycle", () => {
     act(() => tree.unmount());
   });
 
+  it("carries the card planes on the drag layer and leaves the backdrop still", async () => {
+    let tree: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider reducedMotion="never">
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree!.root);
+    act(() => {
+      coordinator!.registerScene("list", {}, listScene);
+      coordinator!.registerElement("list", "card", {}, listCard);
+    });
+    const { backdropId, cardId } = await completeCardOpen({
+      tree: tree!,
+      fromRoute: "list",
+      toRoute: "detail",
+      sourceCard: listCard,
+      destinationScene: detailScene,
+      destinationCard: detailCard,
+      destinationSceneOwner: {},
+      destinationCardOwner: {},
+      action: jest.fn(),
+    });
+
+    // The drag layer is the only transformed host in the overlay.
+    const dragLayers = tree!.root
+      .findAllByType("AnimatedView" as never)
+      .filter((node) =>
+        (Array.isArray(node.props.style)
+          ? node.props.style
+          : [node.props.style]
+        ).some(
+          (entry: unknown) => (entry as { transform?: unknown })?.transform
+        )
+      );
+    expect(dragLayers).toHaveLength(1);
+
+    const onDragLayer = (transitionId: number) => {
+      const plane = transitions(tree.root).find(
+        (transition) => transition.props.transitionId === transitionId
+      )!;
+      for (let node = plane.parent; node; node = node.parent) {
+        if (node === dragLayers[0]) return true;
+      }
+      return false;
+    };
+
+    expect(onDragLayer(cardId)).toBe(true);
+    // The backdrop is the plane that reveals the source scene behind a held
+    // card. Moving it with the finger would carry the revealed list along and
+    // expose the bare provider background at the trailing edge.
+    expect(onDragLayer(backdropId)).toBe(false);
+
+    act(() => tree.unmount());
+  });
+
+  it("gives a held card and the backdrop different close clocks", async () => {
+    const { tree, closeRequest, transitionIds } =
+      await createPrearmedGestureFixture();
+    const [backdropId, cardId] = transitionIds;
+
+    act(() => {
+      expect(coordinator!.begin(closeRequest)).toBe(true);
+    });
+
+    const clockOf = (transitionId: number) =>
+      transitions(tree.root).find(
+        (transition) => transition.props.transitionId === transitionId
+      )!.props.progress;
+
+    // A card held under the finger must not interpolate toward the source rect
+    // while the backdrop keeps dissolving the source scene in behind it, so the
+    // two cannot be reading one progress value.
+    expect(clockOf(backdropId)).not.toBe(clockOf(cardId));
+
+    act(() => tree.unmount());
+  });
+
   it("keeps a dormant capsule across Activity ref and effect disconnects", async () => {
     const open = jest.fn();
     let tree: ReactTestRenderer;

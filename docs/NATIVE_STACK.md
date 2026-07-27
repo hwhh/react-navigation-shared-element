@@ -20,7 +20,7 @@ The division of responsibility is deliberate:
 
 - React Native 0.86 with Fabric enabled.
 - `@hwhh/react-native-shared-element 0.9.0-rc0-fabric.8` with the exact endpoint lifecycle protocol, hierarchy backdrop capture, and `./reanimated` entry point.
-- `react-native-gesture-handler >=2.28` for the package-owned downward dismiss gesture.
+- `react-native-gesture-handler >=2.28` for the package-owned drag-to-dismiss gesture.
 - `react-native-reanimated >=4.5 <5` and `react-native-worklets >=0.10.1 <1`.
 - A native-stack route whose competing navigator animation and interactive gesture are disabled while this coordinator
   owns the transition. Coordinated destinations remain ordinary `presentation: "card"` screens; the provider's
@@ -478,6 +478,29 @@ than the motion that was configured, and a card-to-screen expansion reads as a s
 For the package-owned dismiss gesture, finger-up transfers that same clock
 directly into its terminal animation on the UI runtime. JavaScript records the
 commit or cancellation but cannot delay the visible settle.
+
+### Holding the card
+
+A dismiss is a drag, not a swipe. Activation still requires a downward intent,
+so vertical scrolling and horizontal pagers keep their touches — but once the
+card is grabbed it follows the finger in two dimensions, shrinking toward
+`dismissDragScaleFloor` (default `0.86`) as it travels. Lateral movement is
+unresisted; travel back above the origin is rubber-banded, because there is
+nothing above the open position to travel toward.
+
+Two clocks run during the hold. The scene backdrop keeps following the downward
+channel, so the source scene dissolves in behind the card exactly as far as the
+drag has travelled. The card planes are held out of that interpolation for as
+long as the finger owns them: a card that interpolated toward the source rect
+would pull away from the finger toward wherever the list row happens to be.
+Only the card planes carry the drag transform — moving the backdrop with them
+would carry the revealed source scene along and expose the bare provider
+background at the trailing edge.
+
+Release rejoins the two continuously. The drag transform and the card's share of
+the flight settle on one spring with one duration, so a committed dismiss sheds
+its translation and scale at exactly the rate it travels to the source rect. Off
+a drag both clocks are identical, so automatic flights are unchanged.
 
 While a session owns the provider, its navigation subtree is hidden from
 accessibility traversal. Automatic motion and the post-release interactive

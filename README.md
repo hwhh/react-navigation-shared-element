@@ -100,7 +100,10 @@ That paired residual and all shared elements use one Reanimated shared value.
 `Scene` supplies an opacity fallback only when root capture is unavailable, and
 a retained close route is popped only after the shared elements land. Retained
 END pixels are refreshed and parked while the destination route is idle, so a
-downward dismiss follows the finger immediately instead of waiting for capture.
+dismiss follows the finger immediately instead of waiting for capture. An opened
+card is dragged rather than swiped away: it tracks the finger in two dimensions
+and shrinks as it travels, while the scene behind it dissolves in by how far it
+has been pulled down. `dismissDragScaleFloor` (default `0.86`) tunes the shrink.
 Navigation remains app-owned; the package never creates a navigator or
 dispatches an action twice.
 

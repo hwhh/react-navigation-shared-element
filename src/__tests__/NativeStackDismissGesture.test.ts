@@ -1,8 +1,14 @@
 import {
   activatePrearmedDismissProgress,
   anchorInteractiveDismissProgress,
+  DEFAULT_DRAG_SCALE_FLOOR,
   dismissProgress,
   dismissProgressFromBaseline,
+  dragOffsetX,
+  dragOffsetY,
+  dragScaleFor,
+  resetDragTransform,
+  settleDragTransform,
   shouldCommitDismiss,
 } from "../native-stack/dismissGesture";
 
@@ -130,5 +136,89 @@ describe("interactive card dismissal policy", () => {
     expect(baseline.value).toBe(0);
     expect(progress.value).toBe(0.7);
     expect(ready.value).toBe(0);
+  });
+});
+
+describe("free-body card drag", () => {
+  it("follows the finger one-to-one downward and resists an upward pull", () => {
+    expect(dragOffsetY(0)).toBe(0);
+    expect(dragOffsetY(240)).toBe(240);
+    // The card is already at its origin, so there is nothing above to travel
+    // toward: upward travel is damped rather than tracked.
+    expect(dragOffsetY(-100)).toBeCloseTo(-35, 5);
+    expect(Math.abs(dragOffsetY(-100))).toBeLessThan(100);
+  });
+
+  it("leaves lateral travel unresisted so the card can be moved anywhere", () => {
+    expect(dragOffsetX(-180)).toBe(-180);
+    expect(dragOffsetX(180)).toBe(180);
+  });
+
+  it("shrinks by distance travelled in any direction, not by the vertical alone", () => {
+    const distance = 800;
+    const floor = DEFAULT_DRAG_SCALE_FLOOR;
+
+    expect(dragScaleFor(0, 0, distance, floor)).toBe(1);
+    expect(dragScaleFor(0, distance, distance, floor)).toBeCloseTo(floor, 5);
+    // A card carried the same distance sideways is held just as far from home.
+    expect(dragScaleFor(distance, 0, distance, floor)).toBeCloseTo(floor, 5);
+    // ...and a diagonal drag of the same magnitude matches both.
+    const diagonal = distance / Math.SQRT2;
+    expect(dragScaleFor(diagonal, diagonal, distance, floor)).toBeCloseTo(
+      floor,
+      5
+    );
+  });
+
+  it("clamps the shrink at the floor and survives degenerate geometry", () => {
+    expect(dragScaleFor(0, 4_000, 800, 0.86)).toBeCloseTo(0.86, 5);
+    expect(dragScaleFor(0, 100, 0, 0.86)).toBe(1);
+    expect(dragScaleFor(Number.NaN, Number.NaN, 800, 0.86)).toBe(1);
+    expect(dragScaleFor(0, 800, 800, Number.NaN)).toBeCloseTo(
+      DEFAULT_DRAG_SCALE_FLOOR,
+      5
+    );
+    // A floor of 1 opts out of the shrink entirely.
+    expect(dragScaleFor(0, 800, 800, 1)).toBe(1);
+  });
+
+  it("returns every drag channel to rest on one clock", () => {
+    const dragX = { value: -120 };
+    const dragY = { value: 300 };
+    const dragScale = { value: 0.9 };
+    const dragHold = { value: 1 };
+
+    settleDragTransform(
+      dragX,
+      dragY,
+      dragScale,
+      dragHold,
+      -400,
+      900,
+      360,
+      "system" as never
+    );
+
+    // The mocked withSpring returns its target, so this asserts the rest state
+    // each channel is aimed at rather than the curve it takes to get there.
+    expect(dragX.value).toBe(0);
+    expect(dragY.value).toBe(0);
+    expect(dragScale.value).toBe(1);
+    // Unwinding the hold is what hands the card back to the flight; leaving it
+    // latched would strand the card outside the shared-element interpolation.
+    expect(dragHold.value).toBe(0);
+  });
+
+  it("drops a drag with no animation when the gesture is re-seeded", () => {
+    const dragX = { value: 40 };
+    const dragY = { value: 90 };
+    const dragScale = { value: 0.88 };
+    const dragHold = { value: 1 };
+
+    resetDragTransform(dragX, dragY, dragScale, dragHold);
+
+    expect([dragX.value, dragY.value, dragScale.value, dragHold.value]).toEqual(
+      [0, 0, 1, 0]
+    );
   });
 });
