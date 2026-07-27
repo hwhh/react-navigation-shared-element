@@ -1,6 +1,7 @@
 import {
   cancelAnimation,
   runOnJS,
+  withSpring,
   type ReduceMotion,
   type SharedValue,
 } from "react-native-reanimated";
@@ -10,6 +11,56 @@ import { unitProgress } from "./progress";
 
 const DISMISS_PROGRESS_THRESHOLD = 0.35;
 const DISMISS_VELOCITY_THRESHOLD = 850;
+
+/** How small the card gets once it has been dragged a full dismiss distance. */
+export const DEFAULT_DRAG_SCALE_FLOOR = 0.86;
+/**
+ * Dragging back up past the open position is allowed but resisted: the card is
+ * already at its origin, so unresisted upward travel would let the user pull it
+ * off the top of the screen with nothing to return to.
+ */
+const DRAG_UPWARD_RESISTANCE = 0.35;
+
+/**
+ * Vertical offset of the free-body drag. Downward travel is one-to-one with the
+ * finger; upward travel is rubber-banded.
+ */
+export function dragOffsetY(translationY: number) {
+  "worklet";
+  if (!Number.isFinite(translationY)) return 0;
+  return translationY >= 0
+    ? translationY
+    : translationY * DRAG_UPWARD_RESISTANCE;
+}
+
+/** Lateral travel is unresisted: the card is free to move anywhere sideways. */
+export function dragOffsetX(translationX: number) {
+  "worklet";
+  return Number.isFinite(translationX) ? translationX : 0;
+}
+
+/**
+ * Scale follows distance travelled in ANY direction, so moving the card
+ * sideways shrinks it exactly as much as moving it down by the same amount.
+ * Anchoring it to the vertical channel alone would leave a card dragged across
+ * the screen at full size, which reads as a stuck view rather than a held one.
+ */
+export function dragScaleFor(
+  offsetX: number,
+  offsetY: number,
+  distance: number,
+  floor: number
+) {
+  "worklet";
+  if (!Number.isFinite(distance) || distance <= 0) return 1;
+  const resolvedFloor = Number.isFinite(floor)
+    ? Math.min(1, Math.max(0.1, floor))
+    : DEFAULT_DRAG_SCALE_FLOOR;
+  const x = Number.isFinite(offsetX) ? offsetX : 0;
+  const y = Number.isFinite(offsetY) ? offsetY : 0;
+  const travelled = unitProgress(Math.hypot(x, y) / distance);
+  return 1 - (1 - resolvedFloor) * travelled;
+}
 
 export function dismissProgress(translationY: number, distance: number) {
   "worklet";
@@ -139,6 +190,69 @@ export function settleInteractiveDismissProgress(
       if (finished) runOnJS(onComplete)(commit);
     },
   });
+}
+
+/**
+ * Returns the free-body drag to rest, and releases the card back into the
+ * shared-element flight by unwinding `dragHold`.
+ *
+ * Every channel uses one spring shape and one duration, which is what makes the
+ * composite land correctly: on a commit the card is simultaneously travelling
+ * from where the finger left it to the source rect (`dragHold` unwinding lets
+ * `cardProgress` rise) and shedding its own translation and scale. Give the
+ * channels different clocks and the card arrives at the source rect while still
+ * carrying part of the drag, then slides the remainder off — the exact
+ * end-of-flight artefact the rest of this module exists to avoid.
+ */
+export function settleDragTransform(
+  dragX: SharedValue<number>,
+  dragY: SharedValue<number>,
+  dragScale: SharedValue<number>,
+  dragHold: SharedValue<number>,
+  velocityX: number,
+  velocityY: number,
+  duration: number,
+  reduceMotion: ReduceMotion
+) {
+  "worklet";
+  const settleDuration = Math.max(
+    120,
+    Math.round(Number.isFinite(duration) ? Math.max(0, duration) : 0)
+  );
+  const spring = (velocity: number) =>
+    ({
+      duration: settleDuration,
+      dampingRatio: 1,
+      overshootClamping: true,
+      velocity: Number.isFinite(velocity) ? velocity : 0,
+      reduceMotion,
+    } as const);
+  cancelAnimation(dragX);
+  cancelAnimation(dragY);
+  cancelAnimation(dragScale);
+  cancelAnimation(dragHold);
+  dragX.value = withSpring(0, spring(velocityX));
+  dragY.value = withSpring(0, spring(velocityY));
+  dragScale.value = withSpring(1, spring(0));
+  dragHold.value = withSpring(0, spring(0));
+}
+
+/** Puts the card back under the flight with no animation, for teardown. */
+export function resetDragTransform(
+  dragX: SharedValue<number>,
+  dragY: SharedValue<number>,
+  dragScale: SharedValue<number>,
+  dragHold: SharedValue<number>
+) {
+  "worklet";
+  cancelAnimation(dragX);
+  cancelAnimation(dragY);
+  cancelAnimation(dragScale);
+  cancelAnimation(dragHold);
+  dragX.value = 0;
+  dragY.value = 0;
+  dragScale.value = 1;
+  dragHold.value = 0;
 }
 
 export function shouldCommitDismiss(progress: number, velocityY: number) {

@@ -7,6 +7,38 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 
 ## [Unreleased]
 
+### Added
+
+- The card is now dragged rather than swiped away. Activation is unchanged and
+  still requires a downward intent, so vertical scrolling and horizontal pagers
+  keep their touches — but once the card is grabbed it follows the finger in two
+  dimensions and shrinks as it travels, instead of being pinned to a single
+  vertical axis. Lateral travel is unresisted; travel back above the open
+  position is rubber-banded, since there is nothing above it to move toward.
+- `dismissDragScaleFloor` on `Provider` (default `0.86`) sets how small a held
+  card gets once it has been dragged a full dismiss distance in any direction.
+  `1` opts out of the shrink and leaves a pure translation.
+
+### Changed
+
+- A held card no longer interpolates toward the source rect. The scene backdrop
+  keeps following the downward channel — so the source scene dissolves in behind
+  the card by exactly how far the drag has travelled — while the card planes are
+  held out of the flight for as long as the finger owns them. Driving both from
+  one clock is what made the previous gesture read as a swipe: the card was
+  travelling toward wherever the list row happened to be, which is not under the
+  finger, so it could only be allowed to move on the one axis where those two
+  paths roughly agreed.
+- Only the card planes carry the drag transform; the scene backdrop is
+  deliberately left in place. Translating it too would carry the revealed source
+  scene along with the card and expose the bare provider background at the
+  trailing edge.
+- Release rejoins the two channels continuously rather than switching between
+  them. The drag transform and the card's share of the flight settle on one
+  spring with one duration, so a committed dismiss sheds its translation and
+  scale at exactly the rate it travels to the source rect. Off a drag both
+  clocks are identical, so automatic flights are byte-for-byte unchanged.
+
 ### Fixed
 
 - Registering shared elements no longer costs a route snapshot per read.

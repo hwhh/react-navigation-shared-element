@@ -29,6 +29,8 @@ jest.mock("react-native", () => ({
 }));
 
 jest.mock("react-native-reanimated", () => ({
+  __esModule: true,
+  default: { View: "AnimatedView" },
   cancelAnimation: jest.fn(),
   Easing: { bezier: jest.fn(() => jest.fn()) },
   ReduceMotion: {
@@ -38,6 +40,7 @@ jest.mock("react-native-reanimated", () => ({
   },
   runOnJS: (callback: (...args: unknown[]) => unknown) => callback,
   useAnimatedReaction: jest.fn(),
+  useAnimatedStyle: (factory: () => unknown) => factory(),
   useDerivedValue: (factory: () => unknown) => ({ value: factory() }),
   useReducedMotion: () => false,
   useSharedValue: (value: number) => ({ value }),

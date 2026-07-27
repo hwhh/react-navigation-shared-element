@@ -6,11 +6,12 @@ import { ReanimatedSharedElementTransition } from "@hwhh/react-native-shared-ele
 import * as React from "react";
 import { AccessibilityInfo, StyleSheet, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
-import {
+import Animated, {
   cancelAnimation,
   ReduceMotion,
   runOnJS,
   useAnimatedReaction,
+  useAnimatedStyle,
   useDerivedValue,
   useReducedMotion,
   useSharedValue,
@@ -39,8 +40,14 @@ import {
 import {
   activatePrearmedDismissProgress,
   anchorInteractiveDismissProgress,
+  DEFAULT_DRAG_SCALE_FLOOR,
   dismissProgress,
   dismissProgressFromBaseline,
+  dragOffsetX,
+  dragOffsetY,
+  dragScaleFor,
+  resetDragTransform,
+  settleDragTransform,
   settleInteractiveDismissProgress,
   shouldCommitDismiss,
 } from "./dismissGesture";
@@ -99,6 +106,12 @@ export type SharedTransitionProviderProps = React.PropsWithChildren<{
    */
   openDurationMs?: number;
   closeDurationMs?: number;
+  /**
+   * How small a held card gets once it has been dragged a full dismiss
+   * distance in any direction. `1` disables the shrink and leaves a pure
+   * translation. Default 0.86.
+   */
+  dismissDragScaleFloor?: number;
   /**
    * Time allowed for a close destination to remount after navigation. Missing
    * virtualized targets then degrade to an in-place fade-out.
@@ -241,6 +254,47 @@ function TransitionOverlay({
   return content;
 }
 
+/**
+ * Carries the free-body drag for the card planes only.
+ *
+ * The scene backdrop is deliberately NOT inside this: it is the plane that
+ * dissolves the source scene in behind the card, so translating it with the
+ * finger would drag the revealed list around too and expose the bare provider
+ * background at the trailing edge. Splitting the overlay in two is what makes a
+ * held card read as an object lifted off the screen rather than the whole
+ * window sliding.
+ */
+function DraggableTransitionPlanes({
+  dragX,
+  dragY,
+  dragScale,
+  children,
+}: React.PropsWithChildren<{
+  dragX: SharedValue<number>;
+  dragY: SharedValue<number>;
+  dragScale: SharedValue<number>;
+}>) {
+  const dragStyle = useAnimatedStyle(() => {
+    "worklet";
+    return {
+      transform: [
+        { translateX: dragX.value },
+        { translateY: dragY.value },
+        { scale: dragScale.value },
+      ],
+    };
+  });
+  return (
+    <Animated.View
+      collapsable={false}
+      pointerEvents="none"
+      style={[styles.overlay, dragStyle]}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
 function positiveDeadline(value: number | undefined, fallback: number) {
   return Number.isFinite(value) && value != null && value >= 0
     ? value
@@ -378,6 +432,7 @@ export function SharedTransitionProvider({
   phaseTimeoutMs,
   openDurationMs,
   closeDurationMs,
+  dismissDragScaleFloor,
   closeDestinationGraceMs,
   restorationTimeoutMs,
   motion = "timing",
@@ -468,7 +523,27 @@ export function SharedTransitionProvider({
   const dormantProgress = useSharedValue(1);
   const gestureProgress = useSharedValue(0);
   const gestureTranslationY = useSharedValue(0);
+  const gestureTranslationX = useSharedValue(0);
   const gestureBaselineTranslationY = useSharedValue(0);
+  // Free-body drag. These move the card as an object under the finger and are
+  // deliberately independent of `progress`, which interpolates the card's
+  // geometry along the source/destination path -- a trajectory that does not
+  // pass under the finger.
+  const dragX = useSharedValue(0);
+  const dragY = useSharedValue(0);
+  const dragScale = useSharedValue(1);
+  /**
+   * 1 while the finger owns the card, unwinding to 0 as the release settles.
+   * `cardProgress` is scaled by its complement, so holding the card out of the
+   * flight and handing it back are the same continuous quantity -- there is no
+   * frame where the card jumps from "held" to "at drag progress".
+   */
+  const dragHold = useSharedValue(0);
+  const dragScaleFloorValue = useSharedValue(
+    Number.isFinite(dismissDragScaleFloor) && dismissDragScaleFloor != null
+      ? dismissDragScaleFloor
+      : DEFAULT_DRAG_SCALE_FLOOR
+  );
   const interactiveReady = useSharedValue(0);
   const gestureStartX = useSharedValue(0);
   const gestureStartY = useSharedValue(0);
@@ -486,6 +561,24 @@ export function SharedTransitionProvider({
   const reverseProgress = useDerivedValue(() => {
     "worklet";
     return 1 - progress.value;
+  });
+  /**
+   * The flight clock for the card planes, as opposed to the scene backdrop.
+   *
+   * While a free drag is held, the backdrop keeps following `progress` -- so
+   * the source scene dissolves in behind the card exactly as far as the drag
+   * has travelled -- but the card itself must NOT interpolate toward the source
+   * rect, or it pulls away from the finger toward wherever the list row happens
+   * to be. `dragHold` is 1 for the whole drag and unwinds on release, so this
+   * is 0 while held and rejoins `progress` continuously as the card is let go.
+   */
+  const cardProgress = useDerivedValue(() => {
+    "worklet";
+    return progress.value * (1 - dragHold.value);
+  });
+  const reverseCardProgress = useDerivedValue(() => {
+    "worklet";
+    return 1 - cardProgress.value;
   });
   const shouldReduceMotion = useSystemReducedMotion(reducedMotion);
   const onFailureRef = React.useRef(onFailure);
@@ -1685,6 +1778,10 @@ export function SharedTransitionProvider({
         ? session.duration
         : dismissTransitionDuration ?? 520;
     gestureSettleReduceMotion.value = reanimatedReduceMotion(reducedMotion);
+    dragScaleFloorValue.value =
+      Number.isFinite(dismissDragScaleFloor) && dismissDragScaleFloor != null
+        ? dismissDragScaleFloor
+        : DEFAULT_DRAG_SCALE_FLOOR;
     if (validDismissDistance) {
       gestureDistance.value = dismissDistance;
     }
@@ -1694,9 +1791,11 @@ export function SharedTransitionProvider({
   }, [
     activeInteractiveSession,
     dismissDistance,
+    dismissDragScaleFloor,
     dismissGestureEnabled,
     dismissGesturePrearmed,
     dismissTransitionDuration,
+    dragScaleFloorValue,
     gestureAvailable,
     gestureCaptureReady,
     gestureDistance,
@@ -1739,11 +1838,13 @@ export function SharedTransitionProvider({
           gestureStartY.value = touch.absoluteY;
           gestureProgress.value = 0;
           gestureTranslationY.value = 0;
+          gestureTranslationX.value = 0;
           gestureBaselineTranslationY.value = 0;
           gestureSettled.value = 0;
           gestureActivated.value = 0;
           gestureCommitIntent.value = -1;
           gestureReleaseVelocity.value = 0;
+          resetDragTransform(dragX, dragY, dragScale, dragHold);
         })
         .onTouchesMove((event, stateManager) => {
           "worklet";
@@ -1773,9 +1874,23 @@ export function SharedTransitionProvider({
             } else {
               const translation = Math.max(0, deltaY);
               gestureTranslationY.value = translation;
+              gestureTranslationX.value = deltaX;
               gestureProgress.value = dismissProgress(
                 translation,
                 gestureDistance.value
+              );
+              // Take the card out of the flight for as long as the finger holds
+              // it. Activation still demands a downward intent, so vertical
+              // scrolling and horizontal pagers keep their touches; only once
+              // the card IS grabbed does it become free to move anywhere.
+              dragHold.value = 1;
+              dragX.value = dragOffsetX(deltaX);
+              dragY.value = dragOffsetY(deltaY);
+              dragScale.value = dragScaleFor(
+                dragX.value,
+                dragY.value,
+                gestureDistance.value,
+                dragScaleFloorValue.value
               );
               gestureActivated.value = 1;
               stateManager.activate();
@@ -1797,7 +1912,21 @@ export function SharedTransitionProvider({
           const translation = Math.max(0, event.translationY);
           const next = dismissProgress(translation, gestureDistance.value);
           gestureTranslationY.value = translation;
+          gestureTranslationX.value = event.translationX;
           gestureProgress.value = next;
+          // The card follows the finger in two dimensions. `progress` keeps
+          // tracking the downward channel only: it drives the scene backdrop,
+          // and how far the source scene has been revealed is a question about
+          // dismiss intent, not about how far sideways the card was carried.
+          dragHold.value = 1;
+          dragX.value = dragOffsetX(event.translationX);
+          dragY.value = dragOffsetY(event.translationY);
+          dragScale.value = dragScaleFor(
+            dragX.value,
+            dragY.value,
+            gestureDistance.value,
+            dragScaleFloorValue.value
+          );
           if (interactiveReady.value === 1) {
             progress.value = dismissProgressFromBaseline(
               translation,
@@ -1821,6 +1950,18 @@ export function SharedTransitionProvider({
           gestureCommitIntent.value = commit ? 1 : 0;
           gestureReleaseVelocity.value = velocity;
           runOnJS(settleRegisteredDismiss)(commit, velocity);
+          // Both channels start on the same frame with the same spring, so the
+          // card sheds its drag exactly as fast as it rejoins the flight.
+          settleDragTransform(
+            dragX,
+            dragY,
+            dragScale,
+            dragHold,
+            event.velocityX,
+            event.velocityY,
+            gestureSettleDuration.value,
+            gestureSettleReduceMotion.value
+          );
           settleInteractiveDismissProgress(
             gestureProgress,
             progress,
@@ -1849,6 +1990,16 @@ export function SharedTransitionProvider({
           gestureCommitIntent.value = 0;
           gestureReleaseVelocity.value = 0;
           runOnJS(settleRegisteredDismiss)(false, 0);
+          settleDragTransform(
+            dragX,
+            dragY,
+            dragScale,
+            dragHold,
+            0,
+            0,
+            gestureSettleDuration.value,
+            gestureSettleReduceMotion.value
+          );
           settleInteractiveDismissProgress(
             gestureProgress,
             progress,
@@ -1864,6 +2015,11 @@ export function SharedTransitionProvider({
       beginRegisteredDismiss,
       completeInteractiveSettlement,
       dismissScrollOffset,
+      dragHold,
+      dragScale,
+      dragScaleFloorValue,
+      dragX,
+      dragY,
       gestureActivated,
       gestureAvailable,
       gestureBaselineTranslationY,
@@ -1877,6 +2033,7 @@ export function SharedTransitionProvider({
       gestureSettled,
       gestureStartX,
       gestureStartY,
+      gestureTranslationX,
       gestureTranslationY,
       interactiveReady,
       progress,
@@ -2270,12 +2427,95 @@ export function SharedTransitionProvider({
     ],
     [capsules, prearmSession, session]
   );
+  const backdropPlanes = React.useMemo(
+    () => renderedElements.filter(({ element }) => element.kind === "backdrop"),
+    [renderedElements]
+  );
+  const cardPlanes = React.useMemo(
+    () => renderedElements.filter(({ element }) => element.kind !== "backdrop"),
+    [renderedElements]
+  );
   const trackingInteractiveGesture =
     session?.interaction === "interactive" &&
     (session.phase === "rearming" ||
       session.phase === "ready" ||
       session.phase === "interacting");
   const blocking = session != null && !trackingInteractiveGesture;
+
+  const renderTransitionPlane = ({
+    element,
+    ownership,
+  }: (typeof renderedElements)[number]) => {
+    const sessionOwned = ownership === "session";
+    const prearmOwned = ownership === "prearm";
+    const captureSession = sessionOwned
+      ? session
+      : prearmOwned
+      ? prearmSession
+      : null;
+    // A card held under the finger must not interpolate toward the source
+    // rect; the backdrop must, so the source scene is revealed behind it.
+    // Off a drag the two clocks are identical, so every automatic flight is
+    // byte-for-byte what it was.
+    const closeProgress =
+      element.kind === "backdrop" ? reverseProgress : reverseCardProgress;
+    return (
+      <ReanimatedSharedElementTransition
+        key={element.transitionId}
+        progress={
+          !sessionOwned
+            ? dormantProgress
+            : session?.direction === "close"
+            ? closeProgress
+            : progress
+        }
+        transitionId={element.transitionId}
+        active={
+          captureSession != null &&
+          isTransitionElementCaptureActive(captureSession, element)
+        }
+        retainCapture
+        refreshRetainedEnd={
+          prearmOwned ||
+          (sessionOwned &&
+            session?.retained === true &&
+            session.prearmed !== true)
+        }
+        moveContent={
+          prearmOwned || (sessionOwned && session?.direction === "close")
+            ? "end"
+            : "start"
+        }
+        // The immutable backdrop is already an opaque staging
+        // plane at progress zero, and semantic leases were acquired
+        // before it was captured. Never conceal its root host:
+        // doing so also hides the newly mounted destination subtree
+        // and produces a bare provider-background frame before
+        // motion. Ordinary shared endpoints still conceal START.
+        concealStart={element.kind !== "backdrop"}
+        concealEnd={element.kind !== "backdrop"}
+        start={element.start}
+        end={element.end ?? undefined}
+        animation={
+          session?.degraded && !element.end
+            ? "fade-out"
+            : element.config.animation ?? "move"
+        }
+        resize={element.config.resize ?? "auto"}
+        align={element.config.align ?? "auto"}
+        debug={element.config.debug}
+        onLifecycle={(event) => {
+          if (!captureSession) return;
+          const lifecycleDispatch = prearmOwned ? prearmDispatch : dispatch;
+          lifecycleDispatch({
+            type: "lifecycle",
+            sessionId: captureSession.id,
+            event: event.nativeEvent as SharedTransitionLifecycle,
+          });
+        }}
+      />
+    );
+  };
 
   return (
     <CoordinatorContext.Provider value={context}>
@@ -2306,78 +2546,16 @@ export function SharedTransitionProvider({
               </PrimitiveSharedElement>
               {renderedElements.length > 0 ? (
                 <TransitionOverlay blocking={blocking}>
-                  {renderedElements.map(({ element, ownership }) => {
-                    const sessionOwned = ownership === "session";
-                    const prearmOwned = ownership === "prearm";
-                    const captureSession = sessionOwned
-                      ? session
-                      : prearmOwned
-                      ? prearmSession
-                      : null;
-                    return (
-                      <ReanimatedSharedElementTransition
-                        key={element.transitionId}
-                        progress={
-                          !sessionOwned
-                            ? dormantProgress
-                            : session?.direction === "close"
-                            ? reverseProgress
-                            : progress
-                        }
-                        transitionId={element.transitionId}
-                        active={
-                          captureSession != null &&
-                          isTransitionElementCaptureActive(
-                            captureSession,
-                            element
-                          )
-                        }
-                        retainCapture
-                        refreshRetainedEnd={
-                          prearmOwned ||
-                          (sessionOwned &&
-                            session?.retained === true &&
-                            session.prearmed !== true)
-                        }
-                        moveContent={
-                          prearmOwned ||
-                          (sessionOwned && session?.direction === "close")
-                            ? "end"
-                            : "start"
-                        }
-                        // The immutable backdrop is already an opaque staging
-                        // plane at progress zero, and semantic leases were acquired
-                        // before it was captured. Never conceal its root host:
-                        // doing so also hides the newly mounted destination subtree
-                        // and produces a bare provider-background frame before
-                        // motion. Ordinary shared endpoints still conceal START.
-                        concealStart={element.kind !== "backdrop"}
-                        concealEnd={element.kind !== "backdrop"}
-                        start={element.start}
-                        end={element.end ?? undefined}
-                        animation={
-                          session?.degraded && !element.end
-                            ? "fade-out"
-                            : element.config.animation ?? "move"
-                        }
-                        resize={element.config.resize ?? "auto"}
-                        align={element.config.align ?? "auto"}
-                        debug={element.config.debug}
-                        onLifecycle={(event) => {
-                          if (!captureSession) return;
-                          const lifecycleDispatch = prearmOwned
-                            ? prearmDispatch
-                            : dispatch;
-                          lifecycleDispatch({
-                            type: "lifecycle",
-                            sessionId: captureSession.id,
-                            event:
-                              event.nativeEvent as SharedTransitionLifecycle,
-                          });
-                        }}
-                      />
-                    );
-                  })}
+                  {backdropPlanes.map(renderTransitionPlane)}
+                  {cardPlanes.length > 0 ? (
+                    <DraggableTransitionPlanes
+                      dragX={dragX}
+                      dragY={dragY}
+                      dragScale={dragScale}
+                    >
+                      {cardPlanes.map(renderTransitionPlane)}
+                    </DraggableTransitionPlanes>
+                  ) : null}
                 </TransitionOverlay>
               ) : null}
             </View>
