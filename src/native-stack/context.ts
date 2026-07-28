@@ -42,6 +42,18 @@ export type CoordinatorContextValue = {
   gestureProgress: SharedValue<number>;
   gestureTranslationY: SharedValue<number>;
   interactiveReady: SharedValue<number>;
+  /**
+   * Free-body drag of a held card. Published here because the LIVE scene has to
+   * carry it too: a close conceals only the declared endpoints, so everything
+   * else on the screen is live pixels that overlay transforms cannot reach. Move
+   * only the planes and the shared bits travel while the rest of the screen
+   * sits still — which is not a card being dragged.
+   */
+  dragX: SharedValue<number>;
+  dragY: SharedValue<number>;
+  dragScale: SharedValue<number>;
+  /** Route whose live scene the drag applies to, or null when nothing is held. */
+  draggableRoute: string | null;
   sceneRole: (routeId: string) => SharedTransitionSceneRole;
   phase: SharedTransitionPhase;
   direction: SharedTransitionDirection | null;

@@ -26,8 +26,17 @@ export function SharedTransitionScene({
   style,
   children,
 }: SharedTransitionSceneProps) {
-  const { progress, registerScene, sceneRole } = useCoordinator();
+  const {
+    dragScale,
+    dragX,
+    dragY,
+    draggableRoute,
+    progress,
+    registerScene,
+    sceneRole,
+  } = useCoordinator();
   const role = sceneRole(routeKey);
+  const draggable = draggableRoute === routeKey;
   // Reanimated subscribes a mapper to every shared value in its CLOSURE
   // (extracted statically), not to values a run happens to read — so skipping
   // the per-frame evaluation for constant roles requires a worklet whose
@@ -52,6 +61,30 @@ export function SharedTransitionScene({
         },
     [role]
   );
+  // A close conceals only the DECLARED endpoints, so everything else on the
+  // screen is live pixels the overlay transform cannot reach. Carrying the drag
+  // here as well is what makes the whole screen travel as one card instead of
+  // the shared bits flying off a screen that stays put. Same worklet-closure
+  // discipline as motionStyle: a scene that cannot be dragged never mentions the
+  // drag values, so it pays no per-frame evaluation for them.
+  const dragStyle = useAnimatedStyle(
+    draggable
+      ? () => {
+          "worklet";
+          return {
+            transform: [
+              { translateX: dragX.value },
+              { translateY: dragY.value },
+              { scale: dragScale.value },
+            ],
+          };
+        }
+      : () => {
+          "worklet";
+          return {};
+        },
+    [draggable]
+  );
   const owner = React.useRef<RegistrationOwner>({});
   const latestNode = React.useRef<SharedElementNode | null>(null);
   const onNode = React.useCallback(
@@ -73,7 +106,7 @@ export function SharedTransitionScene({
   return (
     <SceneContext.Provider value={routeKey}>
       <PrimitiveSharedElement onNode={onNode} style={styles.fill}>
-        <Animated.View style={[styles.fill, style, motionStyle]}>
+        <Animated.View style={[styles.fill, style, motionStyle, dragStyle]}>
           {children}
         </Animated.View>
       </PrimitiveSharedElement>

@@ -94,6 +94,22 @@ const DEFAULT_RESTORATION_TIMEOUT = 750;
 const ANIMATION_DEADLINE_SLACK = 500;
 const DEFAULT_OPEN_DURATION = 440;
 const DEFAULT_CLOSE_DURATION = 360;
+/** Travel before a touch is read as a grab rather than a tap. */
+const GRAB_SLOP = 6;
+/**
+ * How much more vertical than lateral a grab must be. Only the START of a drag
+ * is direction-biased, so scroll views and horizontal pagers keep their touches;
+ * once the card is held it moves freely in both axes.
+ */
+const GRAB_DOWNWARD_BIAS = 1.15;
+/** Travel before a touch has a direction worth judging at all. */
+const LATERAL_RELEASE_SLOP = 8;
+/**
+ * Scroll offset still counted as "at the top". A hair of inertial drift is not
+ * the user having scrolled away, and half a pixel was strict enough to make a
+ * settled screen refuse to be grabbed at all.
+ */
+const SCROLL_TOP_TOLERANCE = 4;
 
 type ReducedMotionMode = "system" | "always" | "never";
 
@@ -1775,6 +1791,14 @@ export function SharedTransitionProvider({
     dismissGestureRegistered &&
     canBeginInteractive(dismissRegistration.value.request);
   const dismissScrollOffset = dismissRegistration?.value.scrollOffset;
+  /**
+   * The live scene that a held card is. Published whenever a drag could start,
+   * not only once one has, so the scene's transform worklet is already mounted
+   * on the first moved frame rather than one commit behind the finger.
+   */
+  const draggableRoute = dismissGestureEnabled
+    ? dismissRegistration.value.request.fromRoute
+    : null;
   React.useLayoutEffect(() => {
     gestureSettleDuration.value =
       activeInteractiveSession && session
@@ -1871,8 +1895,15 @@ export function SharedTransitionProvider({
           if (!touch) return;
           const deltaX = touch.absoluteX - gestureStartX.value;
           const deltaY = touch.absoluteY - gestureStartY.value;
-          if (deltaY > 6 && Math.abs(deltaY) > Math.abs(deltaX) * 1.15) {
-            if ((dismissScrollOffset?.value ?? 0) > 0.5) {
+          if (
+            deltaY > GRAB_SLOP &&
+            Math.abs(deltaY) > Math.abs(deltaX) * GRAB_DOWNWARD_BIAS
+          ) {
+            // The scroll guard applies at the moment of the grab only. Both
+            // detail screens scroll, and refusing at sub-pixel offsets made the
+            // card ungrabbable after the smallest inertial drift; once grabbed,
+            // the drag owns the touch and scroll position is irrelevant to it.
+            if ((dismissScrollOffset?.value ?? 0) > SCROLL_TOP_TOLERANCE) {
               stateManager.fail();
             } else {
               const translation = Math.max(0, deltaY);
@@ -1900,13 +1931,16 @@ export function SharedTransitionProvider({
               runOnJS(beginRegisteredDismiss)();
             }
           } else if (
-            deltaY < -6 ||
-            (Math.abs(deltaX) > 12 && Math.abs(deltaX) > Math.abs(deltaY))
+            Math.hypot(deltaX, deltaY) > LATERAL_RELEASE_SLOP &&
+            (deltaY < 0 || Math.abs(deltaX) > Math.abs(deltaY))
           ) {
-            // Release the touch for scrolling or a horizontal swipe, but judge
-            // it by direction rather than an absolute lateral budget: a thumb
-            // arcs, and 12px of drift on a mostly-downward drag used to kill a
-            // dismiss the user had clearly started.
+            // Release the touch for scrolling or a horizontal swipe. Judged by
+            // direction, not an absolute lateral budget: a thumb arcs, and 12px
+            // of drift on a mostly-downward drag used to kill a dismiss the user
+            // had clearly started. Crucially this now only fires once the touch
+            // has travelled far enough to HAVE a direction — a jittery first
+            // sample inside the slop used to fail the finger terminally, with no
+            // retry, which is much of why the gesture felt dead.
             stateManager.fail();
           }
         })
@@ -2362,6 +2396,10 @@ export function SharedTransitionProvider({
       begin,
       canBeginInteractive,
       deferUntilIdle,
+      dragScale,
+      dragX,
+      dragY,
+      draggableRoute,
       gestureProgress,
       gestureTranslationY,
       interactiveReady,
@@ -2380,6 +2418,10 @@ export function SharedTransitionProvider({
       begin,
       canBeginInteractive,
       deferUntilIdle,
+      dragScale,
+      dragX,
+      dragY,
+      draggableRoute,
       gestureProgress,
       gestureTranslationY,
       interactiveReady,

@@ -7,6 +7,26 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 
 ## [Unreleased]
 
+### Fixed
+
+- **A held card now actually moves.** The drag transform was applied only to the
+  overlay's raster planes, but a close conceals just the DECLARED endpoints — so
+  everything else on the screen was live pixels the overlay could not reach, and
+  the shared elements flew off a screen that sat perfectly still. The live scene
+  now carries the same transform, published through the coordinator as
+  `dragX`/`dragY`/`dragScale` plus the `draggableRoute` it applies to. A scene
+  that cannot be dragged never mentions those values in its worklet closure, so
+  it pays no per-frame cost for them.
+- **The dismiss gesture no longer kills the finger on a jittery first sample.**
+  The lateral release now waits until the touch has travelled far enough to have
+  a direction at all; previously a few pixels of noise in any non-downward
+  direction called `stateManager.fail()`, which is terminal for that touch with
+  no retry. That was much of why the gesture felt dead.
+- **A settled detail screen can be grabbed again.** The scroll guard refused a
+  drag at any offset above half a pixel, so the smallest inertial drift left the
+  card ungrabbable. It now tolerates 4pt, and applies at the moment of the grab
+  only — once the card is held, scroll position is irrelevant to it.
+
 ### Added
 
 - The card is now dragged rather than swiped away. Activation is unchanged and
