@@ -67,6 +67,10 @@ function Fixture({
       interactiveReady: {
         value: 0,
       } as CoordinatorContextValue["interactiveReady"],
+      dragX: { value: 0 } as CoordinatorContextValue["dragX"],
+      dragY: { value: 0 } as CoordinatorContextValue["dragY"],
+      dragScale: { value: 1 } as CoordinatorContextValue["dragScale"],
+      draggableRoute: null,
       sceneRole: () => null,
       phase: "idle",
       direction: null,
@@ -306,5 +310,81 @@ describe("native-stack Activity registration", () => {
     expect(renders).toBe(1);
 
     act(() => tree!.unmount());
+  });
+});
+
+describe("held card drag on the live scene", () => {
+  const sceneCoordinator = (
+    registry: SharedElementRegistry,
+    draggableRoute: string | null,
+    drag: { x: number; y: number; scale: number }
+  ) =>
+    ({
+      begin: () => false,
+      canBeginInteractive: () => false,
+      settleInteractive: () => false,
+      deferUntilIdle: () => () => undefined,
+      invalidateReturnCapsule: () => undefined,
+      registerDismissGesture: () => undefined,
+      registerScene: (
+        ...args: Parameters<SharedElementRegistry["registerScene"]>
+      ) => registry.registerScene(...args),
+      registerElement: (
+        ...args: Parameters<SharedElementRegistry["registerElement"]>
+      ) => registry.registerElement(...args),
+      progress: { value: 0 },
+      gestureProgress: { value: 0 },
+      gestureTranslationY: { value: 0 },
+      interactiveReady: { value: 0 },
+      dragX: { value: drag.x },
+      dragY: { value: drag.y },
+      dragScale: { value: drag.scale },
+      draggableRoute,
+      sceneRole: () => null,
+      phase: "idle",
+      direction: null,
+      failure: null,
+    } as unknown as CoordinatorContextValue);
+
+  const sceneTransform = (draggableRoute: string | null) => {
+    const registry = new SharedElementRegistry();
+    const coordinator = sceneCoordinator(registry, draggableRoute, {
+      x: -40,
+      y: 180,
+      scale: 0.9,
+    });
+    let tree!: ReturnType<typeof create>;
+    act(() => {
+      tree = create(
+        <CoordinatorContext.Provider value={coordinator}>
+          <CoordinatorRegistrationContext.Provider value={coordinator}>
+            <Scene routeKey="detail">
+              <></>
+            </Scene>
+          </CoordinatorRegistrationContext.Provider>
+        </CoordinatorContext.Provider>
+      );
+    });
+    const view = tree.root.findByType("AnimatedView" as never);
+    const styles = (
+      Array.isArray(view.props.style) ? view.props.style : [view.props.style]
+    ).filter(Boolean) as Record<string, unknown>[];
+    act(() => tree.unmount());
+    return styles.find((entry) => entry.transform)?.transform;
+  };
+
+  it("moves the live scene with the finger when it is the held card", () => {
+    // A close conceals only the declared endpoints, so the rest of the screen is
+    // live pixels. Without this the shared bits fly off a screen that sits still.
+    expect(sceneTransform("detail")).toEqual([
+      { translateX: -40 },
+      { translateY: 180 },
+      { scale: 0.9 },
+    ]);
+  });
+
+  it("leaves every other scene untransformed", () => {
+    expect(sceneTransform("some-other-route")).toBeUndefined();
+    expect(sceneTransform(null)).toBeUndefined();
   });
 });
