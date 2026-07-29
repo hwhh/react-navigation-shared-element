@@ -65,6 +65,8 @@ export type SharedTransitionDismissRegistration = Readonly<{
   scrollOffset?: SharedValue<number>;
   distance: number;
   refreshKey?: string | number;
+  /** Initial touch directions that may grab the card. Defaults to "down". */
+  activationAxis?: "down" | "any";
 }>;
 
 export type SharedTransitionSceneRole =

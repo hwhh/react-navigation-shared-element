@@ -7,7 +7,26 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 
 ## [Unreleased]
 
+### Added
+
+- `activationAxis` on dismiss options (`"down"` default, `"any"`): on `"any"`,
+  a lateral first movement grabs the card exactly like a downward one — the
+  photo-viewer feel — and lateral travel/velocity counts toward the dismiss
+  commit (judged on total travel, so a diagonal or sideways fling dismisses).
+  Upward intent always stays with the scroll view. The default is unchanged so
+  screens with horizontal pagers keep their touches.
+
 ### Fixed
+
+- **An eager drag right after arriving no longer dies.** Dismiss availability
+  lands only when the opening flight retains its return point — roughly a
+  second after the screen settles — and a touch inside that window was failed
+  terminally. A registered-but-settling screen now keeps the touch PENDING
+  instead: if readiness lands while the finger is still down (it routinely
+  does), the drag activates mid-touch with its accumulated travel, so holding
+  the card through the settle "catches" it instead of doing nothing. A screen
+  with no dismiss registration at all still fails the touch immediately, so
+  scrolling pays nothing new.
 
 - **A held card now actually moves.** The drag transform was applied only to the
   overlay's raster planes, but a close conceals just the DECLARED endpoints — so

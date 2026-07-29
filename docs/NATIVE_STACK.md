@@ -481,10 +481,18 @@ commit or cancellation but cannot delay the visible settle.
 
 ### Holding the card
 
-A dismiss is a drag, not a swipe. Activation still requires a downward intent,
-so vertical scrolling and horizontal pagers keep their touches — but once the
-card is grabbed it follows the finger in two dimensions, shrinking toward
-`dismissDragScaleFloor` (default `0.86`) as it travels. Lateral movement is
+A dismiss is a drag, not a swipe. By default activation requires a downward
+intent, so vertical scrolling and horizontal pagers keep their touches. Screens
+with no horizontal paging of their own can pass
+`dismissOptions.activationAxis: "any"` to also grab on a lateral first
+movement — the photo-viewer feel — in which case total travel (and a lateral
+fling) counts toward the dismiss commit; upward intent always stays with the
+scroll view. Once the card is grabbed it follows the finger in two dimensions,
+shrinking toward `dismissDragScaleFloor` (default `0.86`) as it travels.
+
+A drag that starts while the opening flight is still settling is kept pending
+rather than failed: the moment the retained return point lands, the touch the
+user is still holding activates with its accumulated travel. Lateral movement is
 unresisted; travel back above the origin is rubber-banded, because there is
 nothing above the open position to travel toward.
 

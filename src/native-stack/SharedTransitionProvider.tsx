@@ -565,8 +565,17 @@ export function SharedTransitionProvider({
   const gestureStartY = useSharedValue(0);
   const gestureSettled = useSharedValue(0);
   const gestureActivated = useSharedValue(0);
+  /**
+   * 0 = no dismissible registration: fail the touch immediately so scrolling
+   * pays nothing. 1 = ready: a qualifying touch grabs the card. 2 = registered
+   * but still settling (the opening flight has not retained its return point
+   * yet): keep the touch PENDING instead of failing it, so a drag the user is
+   * already holding activates the moment readiness lands rather than dying.
+   */
   const gestureAvailable = useSharedValue(0);
   const gestureCaptureReady = useSharedValue(0);
+  /** 0 = downward intent only (default), 1 = lateral intent may grab too. */
+  const gestureActivationAxis = useSharedValue(0);
   const gestureDistance = useSharedValue(1);
   const gestureSettleDuration = useSharedValue(520);
   const gestureSettleReduceMotion = useSharedValue(
@@ -1813,16 +1822,28 @@ export function SharedTransitionProvider({
       gestureDistance.value = dismissDistance;
     }
     // Publish availability after every scalar the UI worklet snapshots.
-    gestureAvailable.value = dismissGestureEnabled ? 1 : 0;
+    const nextAvailable = dismissGestureEnabled
+      ? 1
+      : dismissRegistration != null
+      ? 2
+      : 0;
+    if (gestureAvailable.value !== nextAvailable) {
+    }
+    gestureAvailable.value = nextAvailable;
     gestureCaptureReady.value = dismissGesturePrearmed ? 1 : 0;
+    gestureActivationAxis.value =
+      dismissRegistration?.value.activationAxis === "any" ? 1 : 0;
   }, [
     activeInteractiveSession,
     dismissDistance,
     dismissDragScaleFloor,
     dismissGestureEnabled,
+    dismissGestureRegistered,
     dismissGesturePrearmed,
+    dismissRegistration,
     dismissTransitionDuration,
     dragScaleFloorValue,
+    gestureActivationAxis,
     gestureAvailable,
     gestureCaptureReady,
     gestureDistance,
@@ -1883,11 +1904,14 @@ export function SharedTransitionProvider({
           // (designed to disambiguate activation) may fail the live drag the
           // user is still holding.
           if (gestureActivated.value !== 0) return;
-          // Only a missing or disabled registration fails the touch. An
-          // unparked capture (`gestureCaptureReady === 0`) still activates and
-          // rearms on demand — failing here is what makes a downward drag do
-          // nothing at all right after arriving, or after any scroll.
-          if (gestureAvailable.value !== 1) {
+          // Only a missing registration fails the touch. An unparked capture
+          // (`gestureCaptureReady === 0`) still activates and rearms on
+          // demand, and a registration that is merely SETTLING (the opening
+          // flight has not retained its return point yet) keeps the touch
+          // pending: readiness routinely lands while the finger is still
+          // down, and activating then is what makes an eager drag right
+          // after arrival catch the card instead of dying.
+          if (gestureAvailable.value === 0) {
             stateManager.fail();
             return;
           }
@@ -1895,9 +1919,16 @@ export function SharedTransitionProvider({
           if (!touch) return;
           const deltaX = touch.absoluteX - gestureStartX.value;
           const deltaY = touch.absoluteY - gestureStartY.value;
+          const lateralGrab =
+            gestureActivationAxis.value === 1 &&
+            Math.abs(deltaX) > GRAB_SLOP &&
+            Math.abs(deltaX) > Math.abs(deltaY) &&
+            deltaY > -GRAB_SLOP;
           if (
-            deltaY > GRAB_SLOP &&
-            Math.abs(deltaY) > Math.abs(deltaX) * GRAB_DOWNWARD_BIAS
+            gestureAvailable.value === 1 &&
+            (lateralGrab ||
+              (deltaY > GRAB_SLOP &&
+                Math.abs(deltaY) > Math.abs(deltaX) * GRAB_DOWNWARD_BIAS))
           ) {
             // The scroll guard applies at the moment of the grab only. Both
             // detail screens scroll, and refusing at sub-pixel offsets made the
@@ -1909,14 +1940,20 @@ export function SharedTransitionProvider({
               const translation = Math.max(0, deltaY);
               gestureTranslationY.value = translation;
               gestureTranslationX.value = deltaX;
+              // Dismiss intent is travel toward "away from open": downward on
+              // the default axis, any lateral direction too on "any". Upward
+              // never counts — there is nothing above the open position.
               gestureProgress.value = dismissProgress(
-                translation,
+                gestureActivationAxis.value === 1
+                  ? Math.hypot(deltaX, translation)
+                  : translation,
                 gestureDistance.value
               );
               // Take the card out of the flight for as long as the finger holds
-              // it. Activation still demands a downward intent, so vertical
-              // scrolling and horizontal pagers keep their touches; only once
-              // the card IS grabbed does it become free to move anywhere.
+              // it. Activation still demands an intentional direction, so
+              // vertical scrolling (and horizontal pagers on the default axis)
+              // keep their touches; only once the card IS grabbed does it
+              // become free to move anywhere.
               dragHold.value = 1;
               dragX.value = dragOffsetX(deltaX);
               dragY.value = dragOffsetY(deltaY);
@@ -1932,7 +1969,9 @@ export function SharedTransitionProvider({
             }
           } else if (
             Math.hypot(deltaX, deltaY) > LATERAL_RELEASE_SLOP &&
-            (deltaY < 0 || Math.abs(deltaX) > Math.abs(deltaY))
+            (deltaY < 0 ||
+              (Math.abs(deltaX) > Math.abs(deltaY) &&
+                gestureActivationAxis.value !== 1))
           ) {
             // Release the touch for scrolling or a horizontal swipe. Judged by
             // direction, not an absolute lateral budget: a thumb arcs, and 12px
@@ -1940,14 +1979,21 @@ export function SharedTransitionProvider({
             // had clearly started. Crucially this now only fires once the touch
             // has travelled far enough to HAVE a direction — a jittery first
             // sample inside the slop used to fail the finger terminally, with no
-            // retry, which is much of why the gesture felt dead.
+            // retry, which is much of why the gesture felt dead. On the "any"
+            // axis a lateral touch is a potential grab (possibly still waiting
+            // on availability), so only clearly-upward scrolling releases.
             stateManager.fail();
           }
         })
         .onUpdate((event) => {
           "worklet";
           const translation = Math.max(0, event.translationY);
-          const next = dismissProgress(translation, gestureDistance.value);
+          const next = dismissProgress(
+            gestureActivationAxis.value === 1
+              ? Math.hypot(event.translationX, translation)
+              : translation,
+            gestureDistance.value
+          );
           gestureTranslationY.value = translation;
           gestureTranslationX.value = event.translationX;
           gestureProgress.value = next;
@@ -1975,9 +2021,15 @@ export function SharedTransitionProvider({
         .onEnd((event) => {
           "worklet";
           gestureSettled.value = 1;
+          // A lateral fling is a dismissal on the "any" axis; an upward fling
+          // never is, on either axis.
+          const commitVelocity =
+            gestureActivationAxis.value === 1
+              ? Math.max(event.velocityY, Math.abs(event.velocityX))
+              : event.velocityY;
           const commit = shouldCommitDismiss(
             gestureProgress.value,
-            event.velocityY
+            commitVelocity
           );
           const velocity = Number.isFinite(event.velocityY)
             ? event.velocityY / gestureDistance.value
