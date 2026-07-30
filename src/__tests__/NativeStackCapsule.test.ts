@@ -63,15 +63,12 @@ function completedOpenSession() {
     phase: "complete" as const,
     navigation: "action" as const,
     active: false,
+    // The backdrop lives and dies one-sided: its single source-residual
+    // capture becomes ready without ever pairing a destination END.
     elements: session.elements.map((element) => ({
       ...element,
-      config:
-        element.kind === "backdrop"
-          ? { ...element.config, animation: "fade" as const }
-          : element.config,
-      end: element.kind === "backdrop" ? element.start : element.end,
       startReady: true,
-      endReady: true,
+      endReady: element.end != null,
       ready: true,
       restored: true,
     })),
@@ -107,12 +104,12 @@ describe("retained native-stack return capsule", () => {
     expect(capsule.elements[1].start).toBe(open.elements[1].start);
     expect(capsule.elements[1].end).toBe(open.elements[1].end);
     expect(capsule.elements[0]).toMatchObject({
-      config: { animation: "fade" },
+      config: { animation: "fade-out" },
       startReady: true,
-      endReady: true,
+      endReady: false,
       ready: true,
     });
-    expect(capsule.elements[0].end).toBe(capsule.elements[0].start);
+    expect(capsule.elements[0].end).toBeNull();
   });
 
   it("matches only the exact reversed semantic contract", () => {
@@ -280,8 +277,9 @@ describe("retained native-stack return capsule", () => {
     ]);
     expect(close.elements.every((element) => !element.ready)).toBe(true);
     expect(close.elements[0].start).toBe(capsule.elements[0].start);
-    expect(close.elements[0].end).toBe(capsule.elements[0].end);
-    expect(close.elements[0].end).toBe(close.elements[0].start);
+    // The backdrop is one-sided for life: a retained close draws only its
+    // START (source-residual) raster as fade-out, so there is no END.
+    expect(close.elements[0].end).toBeNull();
     expect(close.elements[1].start).toBe(capsule.elements[1].start);
     expect(close.elements[1].end).toBe(capsule.elements[1].end);
   });

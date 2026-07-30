@@ -319,7 +319,7 @@ function deriveReadiness(
   ) {
     return session;
   }
-  let backdrop = session.elements.find(
+  const backdrop = session.elements.find(
     (element) => element.kind === "backdrop"
   );
   if (session.retained) {
@@ -327,33 +327,6 @@ function deriveReadiness(
       ...session,
       phase: allReady(session) ? "ready" : "rearming",
     };
-  }
-  if (
-    backdrop &&
-    !backdrop.end &&
-    (session.navigation === "action" || session.navigation === "fallback") &&
-    session.elements
-      .filter((element) => element.kind === "element")
-      .every((element) => element.end != null && element.ready)
-  ) {
-    // Pair the same stable provider root only after destination semantic and
-    // surface leases are active. This state change is atomic with readiness:
-    // there is no effect window where registry churn can race a stale root
-    // capture, and the state always matches the exact native endpoint props.
-    const elements = session.elements.map((element) =>
-      element.kind === "backdrop"
-        ? {
-            ...element,
-            config: { ...element.config, animation: "fade" as const },
-            end: element.start,
-            endReady: false,
-            ready: false,
-            restored: false,
-          }
-        : element
-    );
-    session = { ...session, elements };
-    backdrop = elements.find((element) => element.kind === "backdrop");
   }
   if (sourceCaptureStage(session.elements) !== "complete") {
     return session.phase === "capturing-source"
@@ -363,36 +336,22 @@ function deriveReadiness(
   // The renderer mounts foreground lanes first, then surface lanes while
   // keeping the foreground leases alive. Only after both barriers may the
   // scene backdrop capture the source with all shared pixels removed.
-  if (backdrop && !backdrop.end && !backdrop.ready) {
+  //
+  // That one capture is the backdrop's whole life. It stays one-sided
+  // (`fade-out`) through the open flight: at progress p it draws the source
+  // residual at opacity 1-p over the live destination beneath, which is
+  // pixel-identical to the retired destination-residual crossfade (both
+  // rasters carried the same leases and the same holes) without the second
+  // whole-window raster on the pre-motion critical path. A retained close
+  // draws only this same START residual, so nothing downstream needs a
+  // backdrop END either.
+  if (backdrop && !backdrop.ready) {
     return session.phase === "capturing-backdrop"
       ? session
       : { ...session, phase: "capturing-backdrop" };
   }
   if (session.navigation === "pending") {
     return { ...session, phase: "source-ready" };
-  }
-  // Once navigation has mounted the entering route, the same stable provider
-  // root is captured again with destination semantic leases active. Motion
-  // cannot begin until that residual END exists and is immutable.
-  if (backdrop && !backdrop.end) {
-    return session.phase === "waiting-destination"
-      ? session
-      : { ...session, phase: "waiting-destination" };
-  }
-  if (
-    backdrop?.end &&
-    !backdrop.ready &&
-    session.elements
-      .filter((element) => element.kind === "element")
-      .every((element) => element.ready)
-  ) {
-    // Destination semantics and the destination residual are independent
-    // native barriers. Giving the residual its own phase also gives its
-    // bounded hierarchy capture a fresh deadline instead of sharing whatever
-    // remains of the destination-element timeout.
-    return session.phase === "capturing-backdrop"
-      ? session
-      : { ...session, phase: "capturing-backdrop" };
   }
   return {
     ...session,
@@ -599,7 +558,7 @@ export function sharedTransitionReducer(
       session.phase === "ready" ||
       session.phase === "interacting" ||
       session.phase === "animating";
-    let elements = session.elements.map((element) => {
+    const elements = session.elements.map((element) => {
       if (element.kind === "backdrop") return element;
       const end = action.endpoints.get(element.config.id) ?? null;
       // A source-only close target is frozen once its remount grace expires,
@@ -638,27 +597,6 @@ export function sharedTransitionReducer(
           "A destination node changed after the transition became ready"
         ),
       };
-    }
-    const pendingBackdrop = elements.find(
-      (element) =>
-        element.kind === "backdrop" && element.end != null && !element.ready
-    );
-    if (pendingBackdrop) {
-      // A destination endpoint changed while its residual root capture was in
-      // flight. Cancel only that END. The immutable one-sided START remains
-      // valid and will be paired again after the replacement lease is ready.
-      elements = elements.map((element) =>
-        element === pendingBackdrop
-          ? {
-              ...element,
-              config: { ...element.config, animation: "fade-out" as const },
-              end: null,
-              endReady: false,
-              ready: true,
-              restored: false,
-            }
-          : element
-      );
     }
     return {
       session: deriveReadiness({ ...session, elements }),

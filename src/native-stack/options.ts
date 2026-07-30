@@ -8,8 +8,8 @@ const transparentContentStyle = Object.freeze({
 export const coordinatedSharedTransitionNativeStackOptions: NativeStackNavigationOptions =
   Object.freeze({
     animation: "none",
-    // The provider's paired residual captures animate the actual route
-    // backgrounds. A transparent native-stack outer card keeps those planes
+    // The provider's backdrop residual capture animates the actual route
+    // backgrounds. A transparent native-stack outer card keeps that plane
     // authoritative instead of flashing an opaque navigator card at either
     // edge of coordinated motion.
     contentStyle: transparentContentStyle,

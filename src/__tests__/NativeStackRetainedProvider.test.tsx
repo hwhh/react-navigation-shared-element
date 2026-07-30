@@ -393,16 +393,17 @@ async function completeCardOpen({
     )!,
     "ready"
   );
-  const pairedBackdrop = transitions(tree.root).find(
+  // The backdrop's single source-residual capture is its whole life: it stays
+  // one-sided fade-out, so readiness needs no second whole-window raster.
+  const oneSidedBackdrop = transitions(tree.root).find(
     (transition) => transition.props.transitionId === backdropId
   )!;
-  expect(pairedBackdrop.props).toMatchObject({
-    animation: "fade",
+  expect(oneSidedBackdrop.props).toMatchObject({
+    animation: "fade-out",
     concealStart: false,
     concealEnd: false,
-    end: { node: rootSnapshot },
   });
-  await lifecycle(pairedBackdrop, "ready");
+  expect(oneSidedBackdrop.props.end).toBeUndefined();
   beforeRestore?.();
   for (const transitionId of [backdropId, cardId]) {
     await lifecycle(
@@ -1275,11 +1276,11 @@ describe("retained interactive card lifecycle", () => {
         "ready",
       ])
     );
-    // The two whole-window residual rasterizations are the two separate
-    // capturing-backdrop visits.
+    // The backdrop rasterizes the window exactly once (the source residual);
+    // there is no destination-residual capture on the pre-motion path.
     expect(
       phases.filter((phase) => phase === "capturing-backdrop")
-    ).toHaveLength(2);
+    ).toHaveLength(1);
 
     act(() => tree!.unmount());
   });
@@ -2203,15 +2204,16 @@ describe("retained interactive card lifecycle", () => {
     );
     expect(pairedCard).toBeDefined();
     await lifecycle(pairedCard!, "ready");
+    // No second whole-window raster: the backdrop keeps its one-sided
+    // source residual and readiness follows the semantic destinations alone.
     const pairedBackdrop = transitions(tree.root).find(
       (transition) =>
         transition.props.transitionId === openingBackdrop!.props.transitionId
     )!;
     expect(pairedBackdrop.props).toMatchObject({
-      animation: "fade",
-      end: { node: rootSnapshot },
+      animation: "fade-out",
     });
-    await lifecycle(pairedBackdrop, "ready");
+    expect(pairedBackdrop.props.end).toBeUndefined();
 
     for (const transition of transitions(tree.root)) {
       await lifecycle(transition, "restored");
@@ -2988,15 +2990,11 @@ describe("interruptible opens (settle-window conversion)", () => {
     expect(open).toHaveBeenCalledTimes(1);
 
     const finishMotion = async () => {
+      // The one-sided backdrop became ready with its single source-residual
+      // capture; the card's destination readiness completes the pre-roll.
       await lifecycle(
         transitions(tree.root).find(
           (transition) => transition.props.transitionId === cardId
-        )!,
-        "ready"
-      );
-      await lifecycle(
-        transitions(tree.root).find(
-          (transition) => transition.props.transitionId === backdropId
         )!,
         "ready"
       );

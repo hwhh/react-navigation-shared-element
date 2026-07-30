@@ -178,9 +178,9 @@ export type SharedTransitionTiming = Readonly<{
    */
   sourceMs: number | null;
   /**
-   * Navigation dispatch to `ready`: the destination screen's first render, its
-   * endpoint captures, and the destination whole-window residual. On an open
-   * this is usually the largest term and none of it is visible.
+   * Navigation dispatch to `ready`: the destination screen's first render and
+   * its endpoint captures. On an open this is usually the largest term and
+   * none of it is visible.
    */
   destinationMs: number | null;
   /** `ready` to the end of motion — the only interval the user sees moving. */
@@ -2582,9 +2582,10 @@ export function SharedTransitionProvider({
         hasBackdrop &&
         (routeId === session.fromRoute || routeId === session.toRoute)
       ) {
-        // The paired immutable backdrop crossfades the two scenes. Keeping the
-        // live route trees opaque lets native capture the destination residual
-        // without multiplying that fade through SharedTransitionScene.
+        // The one-sided immutable backdrop fades its source residual over
+        // the live routes. Keeping both route trees opaque is what makes that
+        // reveal correct, instead of multiplying a second fade through
+        // SharedTransitionScene.
         return "background";
       }
       if (routeId === session.fromRoute) {

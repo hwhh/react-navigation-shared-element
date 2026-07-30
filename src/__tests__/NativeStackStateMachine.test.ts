@@ -268,7 +268,7 @@ describe("native-stack shared transition state machine", () => {
     expect(sourceCaptureStage(state.session!.elements)).toBe("complete");
   });
 
-  it("pairs an immutable destination residual only after semantic destinations are ready", () => {
+  it("keeps the backdrop one-sided through readiness with no second residual capture", () => {
     let state = reduce(initialSharedTransitionState, {
       type: "begin",
       session: createSharedTransitionSession({
@@ -300,23 +300,27 @@ describe("native-stack shared transition state machine", () => {
       endpoints: new Map([["card", endpoint(11)]]),
     });
     expect(state.session?.phase).toBe("waiting-destination");
-    expect(state.session?.elements[0].end).toBeNull();
-    state = event(state, 1, "ready");
+    expect(state.session?.elements[1].end).not.toBeNull();
 
+    // The backdrop's single source-residual capture is its whole life. The
+    // destination is revealed by fading that raster out over the live
+    // entering route beneath — pixel-identical to the retired
+    // destination-residual crossfade, without a second whole-window raster
+    // on the pre-motion critical path.
     expect(state.session?.elements[0]).toMatchObject({
       kind: "backdrop",
-      config: { animation: "fade" },
-      endReady: false,
-      ready: false,
+      config: { animation: "fade-out" },
+      end: null,
+      startReady: true,
+      ready: true,
     });
-    expect(state.session?.elements[0].end).not.toBeNull();
-    expect(state.session?.phase).toBe("capturing-backdrop");
 
-    state = event(state, 0, "ready");
+    state = event(state, 1, "ready");
     expect(state.session?.phase).toBe("ready");
+    expect(state.session?.elements[0].end).toBeNull();
   });
 
-  it("restarts a pending destination residual after a semantic endpoint changes", () => {
+  it("leaves the one-sided backdrop stable when a destination endpoint is replaced", () => {
     let state = reduce(initialSharedTransitionState, {
       type: "begin",
       session: createSharedTransitionSession({
@@ -345,39 +349,29 @@ describe("native-stack shared transition state machine", () => {
       sessionId: 11,
       endpoints: new Map([["card", endpoint(11)]]),
     });
-    state = event(state, 1, "ready");
-    expect(state.session?.phase).toBe("capturing-backdrop");
-    expect(state.session?.elements[0]).toMatchObject({
-      config: { animation: "fade" },
-      end: expect.anything(),
-      ready: false,
-    });
+    expect(state.session?.phase).toBe("waiting-destination");
 
+    // A replacement destination before readiness resets only the semantic
+    // element. The backdrop owns no destination residual any more, so there
+    // is nothing to cancel and nothing to restart.
     state = reduce(state, {
       type: "sync-destination",
       sessionId: 11,
       endpoints: new Map([["card", endpoint(11, 2)]]),
     });
     expect(state.session?.phase).toBe("waiting-destination");
+    expect(state.session?.elements[1]).toMatchObject({
+      endReady: false,
+      ready: false,
+    });
     expect(state.session?.elements[0]).toMatchObject({
       config: { animation: "fade-out" },
       end: null,
       startReady: true,
       ready: true,
     });
-    expect(state.session?.elements[1]).toMatchObject({
-      endReady: false,
-      ready: false,
-    });
 
     state = event(state, 1, "ready");
-    expect(state.session?.phase).toBe("capturing-backdrop");
-    expect(state.session?.elements[0]).toMatchObject({
-      config: { animation: "fade" },
-      end: expect.anything(),
-      ready: false,
-    });
-    state = event(state, 0, "ready");
     expect(state.session?.phase).toBe("ready");
   });
 
