@@ -461,7 +461,10 @@ function completeCardOpenWithoutParking({
   });
 }
 
-async function createPrearmedGestureFixture(close = jest.fn()) {
+async function createPrearmedGestureFixture(
+  close = jest.fn(),
+  activationAxis?: "down" | "any"
+) {
   const listSceneOwner = {};
   const listCardOwner = {};
   const detailSceneOwner = {};
@@ -503,6 +506,7 @@ async function createPrearmedGestureFixture(close = jest.fn()) {
     coordinator!.registerDismissGesture(dismissOwner, {
       request: closeRequest,
       distance: 800,
+      activationAxis,
     });
   });
 
@@ -3817,5 +3821,141 @@ describe("progress hub lifecycle", () => {
     expect(closeHubs[0].props.progress.value).toBeCloseTo(0.5);
 
     act(() => tree.unmount());
+  });
+});
+
+describe("activationAxis 'any'", () => {
+  afterEach(() => {
+    mockDeferJSWork = false;
+    flushMockJSWork();
+    mockDeferUIWork = false;
+    flushMockUIWork();
+  });
+
+  it("grabs a lateral touch on 'any' but releases the identical touch on the default axis", async () => {
+    const { tree: anyTree } = await createPrearmedGestureFixture(
+      jest.fn(),
+      "any"
+    );
+    const anyActivate = jest.fn();
+    const anyFail = jest.fn();
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 300, absoluteY: 105 }] },
+        { activate: anyActivate, fail: anyFail }
+      );
+    });
+    expect(anyFail).not.toHaveBeenCalled();
+    expect(anyActivate).toHaveBeenCalledTimes(1);
+    act(() => anyTree.unmount());
+
+    const { tree: downTree } = await createPrearmedGestureFixture();
+    const downActivate = jest.fn();
+    const downFail = jest.fn();
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 300, absoluteY: 105 }] },
+        { activate: downActivate, fail: downFail }
+      );
+    });
+    // Same delta, default axis: mostly-lateral travel is a horizontal swipe,
+    // not a grab, so the touch releases instead.
+    expect(downActivate).not.toHaveBeenCalled();
+    expect(downFail).toHaveBeenCalledTimes(1);
+    act(() => downTree.unmount());
+  });
+
+  it("seeds dismiss progress from the hypot of both axes, not vertical travel alone", async () => {
+    const { tree } = await createPrearmedGestureFixture(jest.fn(), "any");
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      // deltaX=700, deltaY=200: mostly lateral. Vertical travel alone would
+      // read as 200/800 = 0.25; the hypot metric reads the actual distance
+      // dragged, hypot(700, 200) ~= 728, i.e. ~0.91 of the 800 distance.
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 800, absoluteY: 300 }] },
+        { activate: jest.fn(), fail: jest.fn() }
+      );
+    });
+    expect(coordinator!.gestureProgress.value).toBeCloseTo(
+      Math.hypot(700, 200) / 800,
+      2
+    );
+    expect(coordinator!.gestureProgress.value).toBeGreaterThan(0.25 + 0.05);
+    act(() => tree.unmount());
+  });
+
+  it("commits a dismissal from lateral fling velocity alone", async () => {
+    const close = jest.fn();
+    const { tree } = await createPrearmedGestureFixture(close, "any");
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      // A short lateral grab: hypot(120, 0)/800 = 0.15, well under the 0.35
+      // commit threshold on progress alone.
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 220, absoluteY: 100 }] },
+        { activate: jest.fn(), fail: jest.fn() }
+      );
+    });
+    expect(coordinator!.gestureProgress.value).toBeLessThan(0.35);
+    act(() => {
+      // Pure lateral fling, no vertical velocity: commitVelocity on "any" is
+      // max(velocityY, |velocityX|) = 1200, past the 850 threshold.
+      mockPanHandlers.onEnd?.({ velocityX: 1200, velocityY: 0 });
+      mockPanHandlers.onFinalize?.();
+    });
+    expect(close).toHaveBeenCalledTimes(1);
+    act(() => tree.unmount());
+  });
+
+  it("never grabs or commits on upward intent, even on the 'any' axis", async () => {
+    const close = jest.fn();
+    const { tree } = await createPrearmedGestureFixture(close, "any");
+    const activate = jest.fn();
+    const fail = jest.fn();
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 300 }],
+      });
+      // Pure upward travel: not a grab in any direction, on any axis.
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 100 }] },
+        { activate, fail }
+      );
+    });
+    expect(activate).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+    act(() => tree.unmount());
+
+    // A live drag that is let go while still moving upward must not commit
+    // either: shouldCommitDismiss never reads a negative progress or
+    // velocity as a dismissal, on either axis.
+    const { tree: liveTree, close: liveClose } =
+      await createPrearmedGestureFixture(jest.fn(), "any");
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 300 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 340 }] },
+        { activate: jest.fn(), fail: jest.fn() }
+      );
+    });
+    act(() => {
+      mockPanHandlers.onEnd?.({ velocityX: 0, velocityY: -1200 });
+      mockPanHandlers.onFinalize?.();
+    });
+    expect(liveClose).not.toHaveBeenCalled();
+    act(() => liveTree.unmount());
   });
 });
