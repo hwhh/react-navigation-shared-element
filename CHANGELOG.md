@@ -5,6 +5,24 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 `4.0.0-rc.1` section are inherited from upstream
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element).
 
+## [4.0.0-rc.14] - 2026-07-31
+
+### Fixed
+
+- The `interacting` phase gains a watchdog (`interactiveTimeoutMs`, default
+  30s): a public interactive caller that never settles can no longer wedge the
+  coordinator permanently.
+- `sceneTravelTarget` invalidates on provider-root size changes (rotation /
+  resize) after capture — the close falls back to the classic dissolve instead
+  of flying to a stale rect; the ready-fallback worklets now restore the full
+  identity key set.
+- A downward drag started while availability reads "settling" with nothing
+  actually settling is released to the scroll view instead of being swallowed
+  for the rest of the touch.
+- Package-boundary gate derives expected versions from the manifest; scene
+  travel, the progress hub, and activationAxis gain dedicated unit coverage
+  (201 tests).
+
 ## [4.0.0-rc.13] - 2026-07-30
 
 ### Added
