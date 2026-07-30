@@ -35,6 +35,7 @@ import {
   CoordinatorRegistrationContext,
   type CoordinatorContextValue,
   type CoordinatorRegistrationContextValue,
+  type SceneTravelTarget,
   type SharedTransitionDismissRegistration,
 } from "./context";
 import {
@@ -555,6 +556,28 @@ export function SharedTransitionProvider({
    * frame where the card jumps from "held" to "at drag progress".
    */
   const dragHold = useSharedValue(0);
+  /**
+   * Where the closing scene lands, and the canvas it travels across. The
+   * target is measured once per open (the retained close capture's START
+   * endpoint, in overlay coordinates) and published in begin()'s close
+   * branch; `ready: 0` keeps the plain dissolve close.
+   */
+  const sceneTravelTarget = useSharedValue<SceneTravelTarget>({
+    x: 0,
+    y: 0,
+    width: 0,
+    height: 0,
+    radius: 0,
+    ready: 0,
+  });
+  const sceneWidth = useSharedValue(0);
+  const sceneHeight = useSharedValue(0);
+  const surfaceStartRects = React.useRef(
+    new Map<
+      number,
+      { x: number; y: number; width: number; height: number; radius: number }
+    >()
+  );
   const dragScaleFloorValue = useSharedValue(
     Number.isFinite(dismissDragScaleFloor) && dismissDragScaleFloor != null
       ? dismissDragScaleFloor
@@ -844,6 +867,22 @@ export function SharedTransitionProvider({
           failureReported: false,
         };
         returningCapsule.current = capsule;
+        // Publish where the closing scene travels. The surface element IS the
+        // card chrome the planes land on; without a measured rect the scene
+        // keeps the plain dissolve rather than flying to a guessed one.
+        {
+          const surface = capsule.elements.find(
+            (element) =>
+              element.kind === "element" &&
+              element.config.layer === "surface"
+          );
+          const rect = surface
+            ? surfaceStartRects.current.get(surface.transitionId)
+            : undefined;
+          sceneTravelTarget.value = rect
+            ? { ...rect, ready: 1 }
+            : { x: 0, y: 0, width: 0, height: 0, radius: 0, ready: 0 };
+        }
         pendingInteractiveSettlement.current = null;
         motionStarted.current = null;
         lateRearmOwnedByPan.current =
@@ -2443,11 +2482,19 @@ export function SharedTransitionProvider({
     [session]
   );
 
+  // The scene travels only while an actual close session runs. sceneRole
+  // cannot gate this: with a backdrop present both active routes read as
+  // "background", so the closing route is named explicitly.
+  const closingRoute =
+    session?.direction === "close" ? session.fromRoute : null;
   const context = React.useMemo<CoordinatorContextValue>(
     () => ({
       begin,
       canBeginInteractive,
+      cardProgress,
+      closingRoute,
       deferUntilIdle,
+      dragHold,
       dragScale,
       dragX,
       dragY,
@@ -2461,6 +2508,9 @@ export function SharedTransitionProvider({
       registerScene,
       registerElement,
       sceneRole,
+      sceneTravelTarget,
+      sceneWidth,
+      sceneHeight,
       settleInteractive,
       phase: session?.phase ?? "idle",
       direction: session?.direction ?? null,
@@ -2469,7 +2519,10 @@ export function SharedTransitionProvider({
     [
       begin,
       canBeginInteractive,
+      cardProgress,
+      closingRoute,
       deferUntilIdle,
+      dragHold,
       dragScale,
       dragX,
       dragY,
@@ -2483,6 +2536,9 @@ export function SharedTransitionProvider({
       registerElement,
       registerScene,
       sceneRole,
+      sceneTravelTarget,
+      sceneWidth,
+      sceneHeight,
       settleInteractive,
       session?.direction,
       session?.failure,
@@ -2524,6 +2580,16 @@ export function SharedTransitionProvider({
     ],
     [capsules, prearmSession, session]
   );
+  // Measurements live exactly as long as their planes: a transitionId that
+  // left the render set can never be a close target again.
+  React.useEffect(() => {
+    const live = new Set(
+      renderedElements.map(({ element }) => element.transitionId)
+    );
+    for (const key of surfaceStartRects.current.keys()) {
+      if (!live.has(key)) surfaceStartRects.current.delete(key);
+    }
+  }, [renderedElements]);
   const backdropPlanes = React.useMemo(
     () => renderedElements.filter(({ element }) => element.kind === "backdrop"),
     [renderedElements]
@@ -2544,6 +2610,16 @@ export function SharedTransitionProvider({
     ownership,
   }: (typeof renderedElements)[number]) => {
     const sessionOwned = ownership === "session";
+    // The closing scene itself travels as the card, and the live source
+    // scene beneath it provides the reveal. The backdrop plane must stay
+    // MOUNTED (its native capture/restore lifecycle gates the session), but
+    // painting its fullscreen residual over the traveling card would only
+    // add a stale ghost — hide the pixels, keep the lifecycle.
+    const hushedBackdrop =
+      element.kind === "backdrop" &&
+      sessionOwned &&
+      session?.direction === "close" &&
+      sceneTravelTarget.value.ready === 1;
     const prearmOwned = ownership === "prearm";
     const captureSession = sessionOwned
       ? session
@@ -2598,9 +2674,26 @@ export function SharedTransitionProvider({
             ? "fade-out"
             : element.config.animation ?? "move"
         }
+        style={hushedBackdrop ? styles.hidden : undefined}
         resize={element.config.resize ?? "auto"}
         align={element.config.align ?? "auto"}
         debug={element.config.debug}
+        onMeasure={
+          element.kind === "element"
+            ? (event) => {
+                const { node, layout, style: measuredStyle } =
+                  event.nativeEvent;
+                if (node !== "startNode") return;
+                surfaceStartRects.current.set(element.transitionId, {
+                  x: layout.x,
+                  y: layout.y,
+                  width: layout.width,
+                  height: layout.height,
+                  radius: measuredStyle.borderRadius,
+                });
+              }
+            : undefined
+        }
         onLifecycle={(event) => {
           if (!captureSession) return;
           const lifecycleDispatch = prearmOwned ? prearmDispatch : dispatch;
@@ -2619,7 +2712,13 @@ export function SharedTransitionProvider({
       <CoordinatorRegistrationContext.Provider value={registrationContext}>
         <GestureDetector gesture={dismissGesture}>
           <PrimitiveSharedElement onNode={onRootAncestor} style={styles.fill}>
-            <View style={styles.fill}>
+            <View
+              style={styles.fill}
+              onLayout={(event) => {
+                sceneWidth.value = event.nativeEvent.layout.width;
+                sceneHeight.value = event.nativeEvent.layout.height;
+              }}
+            >
               <PrimitiveSharedElement
                 captureMode="hierarchy"
                 onNode={onRootSnapshot}
@@ -2669,4 +2768,6 @@ export const Provider = SharedTransitionProvider;
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   overlay: { position: "absolute", inset: 0 },
+  // Keeps a plane's native lifecycle alive while painting nothing.
+  hidden: { opacity: 0 },
 });

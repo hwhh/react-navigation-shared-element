@@ -9,6 +9,17 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 
 ### Added
 
+- **The whole screen now travels as the card on close.** A closing scene
+  becomes a shrinking rounded WINDOW that morphs from fullscreen onto the
+  measured source-card rect (the reference card-close), its content easing to
+  the card's width scale with progressively clipped overflow — so transaction
+  rows and every other non-shared pixel ride the card instead of dissolving
+  in place. Works for button closes, drag commits (composed pointwise with
+  the drag transform on one clock), and cancels; the close backdrop plane
+  stays mounted for its capture lifecycle but paints nothing. Falls back to
+  the classic dissolve when no source rect was measured, and reduced motion
+  is unaffected.
+
 - `activationAxis` on dismiss options (`"down"` default, `"any"`): on `"any"`,
   a lateral first movement grabs the card exactly like a downward one — the
   photo-viewer feel — and lateral travel/velocity counts toward the dismiss

@@ -27,6 +27,9 @@ export function SharedTransitionScene({
   children,
 }: SharedTransitionSceneProps) {
   const {
+    cardProgress,
+    closingRoute,
+    dragHold,
     dragScale,
     dragX,
     dragY,
@@ -34,9 +37,13 @@ export function SharedTransitionScene({
     progress,
     registerScene,
     sceneRole,
+    sceneTravelTarget,
+    sceneWidth,
+    sceneHeight,
   } = useCoordinator();
   const role = sceneRole(routeKey);
   const draggable = draggableRoute === routeKey;
+  const traveling = closingRoute === routeKey;
   // Reanimated subscribes a mapper to every shared value in its CLOSURE
   // (extracted statically), not to values a run happens to read — so skipping
   // the per-frame evaluation for constant roles requires a worklet whose
@@ -62,13 +69,58 @@ export function SharedTransitionScene({
     [role]
   );
   // A close conceals only the DECLARED endpoints, so everything else on the
-  // screen is live pixels the overlay transform cannot reach. Carrying the drag
-  // here as well is what makes the whole screen travel as one card instead of
-  // the shared bits flying off a screen that stays put. Same worklet-closure
-  // discipline as motionStyle: a scene that cannot be dragged never mentions the
-  // drag values, so it pays no per-frame evaluation for them.
+  // screen is live pixels the overlay transform cannot reach. Carrying the
+  // drag here — and, for a closing route, the flight itself — is what makes
+  // the whole screen travel as one card instead of the shared bits flying off
+  // a screen that stays put. Same worklet-closure discipline as motionStyle:
+  // a scene that cannot be dragged or is not closing never mentions these
+  // values, so it pays no per-frame evaluation for them.
   const dragStyle = useAnimatedStyle(
-    draggable
+    traveling
+      ? () => {
+          "worklet";
+          const dx = dragX.value;
+          const dy = dragY.value;
+          const ds = dragScale.value;
+          const target = sceneTravelTarget.value;
+          const width = sceneWidth.value;
+          const height = sceneHeight.value;
+          if (target.ready !== 1 || width <= 0 || height <= 0) {
+            // No measured card rect: keep the plain held-card transform and
+            // let the classic dissolve close the flight.
+            return {
+              transform: [
+                { translateX: dx },
+                { translateY: dy },
+                { scale: ds },
+              ],
+            };
+          }
+          // The card clock is 0 while the finger holds the card and rejoins
+          // the flight continuously on release, so composing the drag with
+          // the travel pointwise is seamless at every frame. The scene is a
+          // WINDOW shrinking onto the card rect — the reference card-close —
+          // not a fitted scale: the card is nearly screen-wide but a
+          // fraction of the height, so a fitted scale would barely move.
+          const q = unitProgress(cardProgress.value);
+          const FADE_START = 0.75;
+          return {
+            position: "absolute" as const,
+            left: 0,
+            top: 0,
+            width: width + (target.width - width) * q,
+            height: height + (target.height - height) * q,
+            borderRadius: target.radius * Math.max(q, dragHold.value),
+            transform: [
+              { translateX: dx + target.x * q },
+              { translateY: dy + target.y * q },
+              { scale: ds },
+            ],
+            opacity:
+              q <= FADE_START ? 1 : 1 - (q - FADE_START) / (1 - FADE_START),
+          };
+        }
+      : draggable
       ? () => {
           "worklet";
           return {
@@ -83,7 +135,41 @@ export function SharedTransitionScene({
           "worklet";
           return {};
         },
-    [draggable]
+    [draggable, traveling]
+  );
+  // Content inside the shrinking window: eases toward the card's width scale
+  // with its top edge tracking the window top and centers aligned, so the
+  // hero region stays framed while lower content is clipped away.
+  const contentTravelStyle = useAnimatedStyle(
+    traveling
+      ? () => {
+          "worklet";
+          const target = sceneTravelTarget.value;
+          const width = sceneWidth.value;
+          const height = sceneHeight.value;
+          if (target.ready !== 1 || width <= 0 || height <= 0) return {};
+          const q = unitProgress(cardProgress.value);
+          const windowWidth = width + (target.width - width) * q;
+          const endScale = target.width / width;
+          const scale = 1 + (endScale - 1) * q;
+          return {
+            position: "absolute" as const,
+            left: 0,
+            top: 0,
+            width,
+            height,
+            transform: [
+              { translateX: (windowWidth - width) / 2 },
+              { translateY: -(height * (1 - scale)) / 2 },
+              { scale },
+            ],
+          };
+        }
+      : () => {
+          "worklet";
+          return {};
+        },
+    [traveling]
   );
   const owner = React.useRef<RegistrationOwner>({});
   const latestNode = React.useRef<SharedElementNode | null>(null);
@@ -106,8 +192,18 @@ export function SharedTransitionScene({
   return (
     <SceneContext.Provider value={routeKey}>
       <PrimitiveSharedElement onNode={onNode} style={styles.fill}>
-        <Animated.View style={[styles.fill, style, motionStyle, dragStyle]}>
-          {children}
+        <Animated.View
+          style={[
+            styles.fill,
+            style,
+            motionStyle,
+            (draggable || traveling) && styles.clip,
+            dragStyle,
+          ]}
+        >
+          <Animated.View style={[styles.fill, contentTravelStyle]}>
+            {children}
+          </Animated.View>
         </Animated.View>
       </PrimitiveSharedElement>
     </SceneContext.Provider>
@@ -192,4 +288,7 @@ export const Scene = SharedTransitionScene;
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
+  // Clips the traveling/held scene to its animated corner radius. Static so
+  // scenes that never travel keep an unclipped, untouched view.
+  clip: { overflow: "hidden" },
 });
