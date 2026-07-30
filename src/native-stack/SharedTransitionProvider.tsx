@@ -651,6 +651,14 @@ export function SharedTransitionProvider({
   });
   const sceneWidth = useSharedValue(0);
   const sceneHeight = useSharedValue(0);
+  /**
+   * The clock a retained plane-set's hub holds while no session owns it.
+   * Retained planes park at END (nodePosition 1); driving their hub from a
+   * constant — instead of unmounting it — means the idle progress reset
+   * (which parks the SESSION clock at 0) can never race the hub teardown
+   * and snap dormant planes back to their START rasters.
+   */
+  const parkedProgress = useSharedValue(1);
   const surfaceStartRects = React.useRef(
     new Map<
       number,
@@ -2899,25 +2907,37 @@ export function SharedTransitionProvider({
               </PrimitiveSharedElement>
               {renderedElements.length > 0 ? (
                 <TransitionOverlay blocking={blocking}>
-                  {session != null && sessionHubId != null ? (
+                  {
                     // One Fabric commit per frame fans progress out natively
-                    // to every element plane of the active session. Keyed by
-                    // session so direction changes remount the HUB (cheap)
-                    // while the planes' hubId — their retained identity —
-                    // never changes. The backdrop runs its own clock and
-                    // stays on per-plane progress.
-                    <SharedElementProgressHub
-                      key={`${sessionHubId}:${session.id}:${session.direction}`}
-                      hubId={sessionHubId}
-                      progress={
-                        session.direction === "close"
-                          ? sceneTravelTarget.value.ready === 1
-                            ? reverseTravelPlaneProgress
-                            : reverseCardProgress
-                          : progress
-                      }
-                    />
-                  ) : null}
+                    // to every element plane of a set. A hub lives as long as
+                    // its RETAINED plane-set (not just the session): while no
+                    // session owns the set it holds the parked clock, so the
+                    // idle progress reset can never reach dormant planes.
+                    // hubId — the planes' retained identity — never changes;
+                    // only the hub's driving clock swaps. Backdrops run their
+                    // own clock and stay on per-plane progress.
+                    [
+                      ...new Set(
+                        renderedElements
+                          .map(({ hubId }) => hubId)
+                          .filter((id): id is string => id != null)
+                      ),
+                    ].map((hubId) => (
+                      <SharedElementProgressHub
+                        key={hubId}
+                        hubId={hubId}
+                        progress={
+                          session != null && hubId === sessionHubId
+                            ? session.direction === "close"
+                              ? sceneTravelTarget.value.ready === 1
+                                ? reverseTravelPlaneProgress
+                                : reverseCardProgress
+                              : progress
+                            : parkedProgress
+                        }
+                      />
+                    ))
+                  }
                   {backdropPlanes.map(renderTransitionPlane)}
                   {cardPlanes.length > 0 ? (
                     <DraggableTransitionPlanes

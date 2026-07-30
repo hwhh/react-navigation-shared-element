@@ -9,6 +9,14 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 
 ### Added
 
+- The provider adopts the primitive's single-clock progress hub on iOS: one
+  Fabric commit per frame fans progress out natively to every element plane
+  of the active session, with per-plane progress as the automatic fallback
+  on Android and pre-hub binaries. A hub lives as long as its retained
+  plane-set and holds a parked clock while no session owns the set, so the
+  idle progress reset can never snap dormant planes back to their START
+  rasters.
+
 - **Opens are interruptible at motion-complete.** Dismiss availability used to
   land only after the completed open's full teardown — restoration, the idle
   progress-reset acknowledgement, two idle boundaries and an invisible prearm
