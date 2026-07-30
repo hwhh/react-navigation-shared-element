@@ -19,7 +19,7 @@ The division of responsibility is deliberate:
 ## Requirements
 
 - React Native 0.86 with Fabric enabled.
-- `@hwhh/react-native-shared-element 0.9.0-rc0-fabric.8` with the exact endpoint lifecycle protocol, hierarchy backdrop capture, and `./reanimated` entry point.
+- `@hwhh/react-native-shared-element 0.9.0-rc0-fabric.9` with the exact endpoint lifecycle protocol, hierarchy backdrop capture, and `./reanimated` entry point.
 - `react-native-gesture-handler >=2.28` for the package-owned drag-to-dismiss gesture.
 - `react-native-reanimated >=4.5 <5` and `react-native-worklets >=0.10.1 <1`.
 - A native-stack route whose competing navigator animation and interactive gesture are disabled while this coordinator
@@ -524,6 +524,20 @@ the flight settle on one spring with one duration, so a committed dismiss sheds
 its translation and scale at exactly the rate it travels to the source rect. Off
 a drag both clocks are identical, so automatic flights are unchanged.
 
+**The whole screen travels as the card on close.** The closing scene becomes a
+shrinking rounded window that morphs from fullscreen onto the measured
+source-card rect — the reference card-close — so everything on screen rides the
+card instead of dissolving in place. The target rect (`SceneTravelTarget`) is
+measured once, from the retained close plane's START endpoint, and published
+when the close begins; native never re-measures that endpoint mid-flight (only
+the retained END refreshes on reactivation), so a list scroll or a
+rotation/resize after the target was captured can leave it stale. The provider
+tracks its own root layout size and degrades the target back to the classic
+dissolve (`ready: 0`) whenever that size changes after a capture, rather than
+flying to a rect that may no longer be where the card is. A close with no
+measured rect at all — or one degraded this way mid-flight — always falls back
+to the plain dissolve; reduced motion is unaffected either way.
+
 While a session owns the provider, its navigation subtree is hidden from
 accessibility traversal. Automatic motion and the post-release interactive
 settle also make the root-surface overlay a native hit-test target, absorbing
@@ -536,7 +550,9 @@ restored after cancellation or after every committed endpoint reports
 180 ms; it is the pre-pop window in which a detached close target can remount before only that missing element
 degrades to an in-place fade-out. Timing has a bounded deadline of `duration + 500 ms`; spring allows Reanimated's
 documented 1.5x settling window before the same 500 ms slack. `restorationTimeoutMs` defaults
-to 750 ms. A timeout marks all transitions inactive together, uses the fallback only if navigation has not already
+to 750 ms. `interactiveTimeoutMs` defaults to 30000 ms and only guards the `interacting` phase, which is otherwise
+host-driven (a public `settleInteractive` caller, or the package-owned pan — whose `onFinalize` always settles on its
+own) with no other deadline; it force-cancels a session whose gesture never calls back. A timeout marks all transitions inactive together, uses the fallback only if navigation has not already
 occurred, and eventually clears the session even if native restoration events never arrive.
 
 Use `onFailure` for telemetry. `useSharedTransition()` also exposes the current `failure`, `phase`, `direction`, and

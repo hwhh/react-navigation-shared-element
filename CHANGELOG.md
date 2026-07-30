@@ -180,6 +180,21 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
   being there, and they have unrelated fixes. Measure before attributing a slow
   transition to the clock.
 
+## [4.0.0-rc.12] - 2026-07-29
+
+Published on core `fabric.8`. **History correction:** rc.11 and rc.12 were
+published without their own changelog entries; the work landed across both
+was later squashed into the [4.0.0-rc.13](#4000-rc13---2026-07-30) entry
+above instead of being split out retroactively. This stub exists so the
+version history does not silently skip a version that was actually
+published. See rc.13 for the changes.
+
+## [4.0.0-rc.11] - 2026-07-28
+
+Published on core `fabric.8`. See the history-correction note on
+[4.0.0-rc.12](#4000-rc12---2026-07-29) above — its changes are also
+documented under rc.13.
+
 ## [4.0.0-rc.10] - 2026-07-25
 
 ### Changed
