@@ -3406,3 +3406,146 @@ describe("interruptible opens (settle-window conversion)", () => {
     act(() => tree.unmount());
   });
 });
+
+describe("scene travel target invalidation", () => {
+  it("degrades a captured close target to the dissolve fallback when the root layout size changes", async () => {
+    const open = jest.fn();
+    const listSceneOwner = {};
+    const listSurfaceOwner = {};
+    const detailSceneOwner = {};
+    const detailSurfaceOwner = {};
+
+    let tree: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider reducedMotion="never">
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+
+    const rootLayoutView = tree.root
+      .findAllByType("View" as never)
+      .find((view) => typeof view.props.onLayout === "function")!;
+    act(() => {
+      rootLayoutView.props.onLayout({
+        nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 800 } },
+      });
+    });
+
+    act(() => {
+      coordinator!.registerScene("list", listSceneOwner, listScene);
+      coordinator!.registerElement(
+        "list",
+        "surface",
+        listSurfaceOwner,
+        listCard
+      );
+      coordinator!.begin({
+        direction: "open",
+        fromRoute: "list",
+        toRoute: "detail",
+        elements: [{ id: "surface", layer: "surface" }],
+        action: open,
+      });
+    });
+
+    const openingSurface = transitions(tree.root).find(
+      (transition) => transition.props.start.node === listCard
+    )!;
+    const surfaceId = openingSurface.props.transitionId;
+    // Native fires this once the START item's style/content are first
+    // captured; sceneTravelTarget is later built from this measurement.
+    act(() => {
+      openingSurface.props.onMeasure({
+        nativeEvent: {
+          node: "startNode",
+          layout: { x: 10, y: 20, width: 100, height: 140 },
+          style: { borderRadius: 8 },
+        },
+      });
+    });
+    await lifecycle(openingSurface, "start-ready");
+    const openingBackdrop = transitions(tree.root).find(
+      (transition) => transition.props.start.node === rootSnapshot
+    )!;
+    const backdropId = openingBackdrop.props.transitionId;
+    await lifecycle(openingBackdrop, "ready");
+
+    act(() => {
+      coordinator!.registerScene("detail", detailSceneOwner, detailScene);
+      coordinator!.registerElement(
+        "detail",
+        "surface",
+        detailSurfaceOwner,
+        detailCard
+      );
+    });
+    await lifecycle(
+      transitions(tree.root).find(
+        (transition) => transition.props.transitionId === surfaceId
+      )!,
+      "ready"
+    );
+    await lifecycle(
+      transitions(tree.root).find(
+        (transition) => transition.props.transitionId === backdropId
+      )!,
+      "ready"
+    );
+    for (const transitionId of [surfaceId, backdropId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("idle");
+
+    const dismissOwner = {};
+    const closeRequest = {
+      direction: "close" as const,
+      interaction: "interactive" as const,
+      fromRoute: "detail",
+      toRoute: "list",
+      elements: [{ id: "surface", layer: "surface" }],
+      action: jest.fn(),
+    };
+    act(() => {
+      coordinator!.registerDismissGesture(dismissOwner, {
+        request: closeRequest,
+        distance: 800,
+      });
+    });
+    await parkRetainedTransitions(tree, [surfaceId, backdropId]);
+
+    act(() => {
+      expect(coordinator!.begin(closeRequest)).toBe(true);
+    });
+    expect(coordinator!.phase).toBe("interacting");
+    expect(coordinator!.sceneTravelTarget.value).toMatchObject({ ready: 1 });
+
+    // A redundant relayout pulse at the same size must not invalidate a
+    // target that is still valid.
+    act(() => {
+      rootLayoutView.props.onLayout({
+        nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 800 } },
+      });
+    });
+    expect(coordinator!.sceneTravelTarget.value.ready).toBe(1);
+
+    // A rotation/resize invalidates the stale open-time snapshot: the
+    // Fabric primitive never re-measures a retained plane's START item (only
+    // END refreshes on reactivation), so nothing else would catch this.
+    act(() => {
+      rootLayoutView.props.onLayout({
+        nativeEvent: { layout: { x: 0, y: 0, width: 800, height: 400 } },
+      });
+    });
+    expect(coordinator!.sceneTravelTarget.value.ready).toBe(0);
+
+    act(() => tree.unmount());
+  });
+});

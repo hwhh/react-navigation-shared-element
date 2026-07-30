@@ -658,6 +658,16 @@ export function SharedTransitionProvider({
    * target is measured once per open (the retained close capture's START
    * endpoint, in overlay coordinates) and published in begin()'s close
    * branch; `ready: 0` keeps the plain dissolve close.
+   *
+   * That measurement is an open-time snapshot: native never re-measures the
+   * plane's START item during a retained reactivation (confirmed against the
+   * Fabric primitive — `prepareRetainedReactivation` refreshes only END;
+   * "START is the pinned visual origin and is never refreshed"), so nothing
+   * updates it mid-flight. A list scroll or a rotation/resize while sitting
+   * on the detail screen can invalidate the retained rect before the close
+   * even begins. The root layout tracker below degrades a stale target back
+   * to `ready: 0` (the classic dissolve) on any provider-root size change,
+   * which is the only invalidation signal available without a re-measure.
    */
   const sceneTravelTarget = useSharedValue<SceneTravelTarget>({
     x: 0,
@@ -667,6 +677,11 @@ export function SharedTransitionProvider({
     radius: 0,
     ready: 0,
   });
+  /** Last committed provider-root layout size; null until the first onLayout. */
+  const lastSceneLayoutSize = React.useRef<{
+    width: number;
+    height: number;
+  } | null>(null);
   const sceneWidth = useSharedValue(0);
   const sceneHeight = useSharedValue(0);
   /**
@@ -2924,8 +2939,28 @@ export function SharedTransitionProvider({
             <View
               style={styles.fill}
               onLayout={(event) => {
-                sceneWidth.value = event.nativeEvent.layout.width;
-                sceneHeight.value = event.nativeEvent.layout.height;
+                const { width, height } = event.nativeEvent.layout;
+                sceneWidth.value = width;
+                sceneHeight.value = height;
+                const previous = lastSceneLayoutSize.current;
+                lastSceneLayoutSize.current = { width, height };
+                // A root size change (rotation, window resize/split-screen)
+                // after the target was already captured means the retained
+                // rect may no longer describe where the card actually is.
+                // Native has no re-measure to refresh it against, so degrade
+                // to the classic dissolve close rather than fly to a stale
+                // rect. Harmless before any capture (`ready` is already 0)
+                // and on the very first layout (nothing was captured yet).
+                if (
+                  previous &&
+                  (previous.width !== width || previous.height !== height) &&
+                  sceneTravelTarget.value.ready === 1
+                ) {
+                  sceneTravelTarget.value = {
+                    ...sceneTravelTarget.value,
+                    ready: 0,
+                  };
+                }
               }}
             >
               <PrimitiveSharedElement
