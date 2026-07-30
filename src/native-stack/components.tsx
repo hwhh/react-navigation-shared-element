@@ -87,8 +87,19 @@ export function SharedTransitionScene({
           const height = sceneHeight.value;
           if (target.ready !== 1 || width <= 0 || height <= 0) {
             // No measured card rect: keep the plain held-card transform and
-            // let the classic dissolve close the flight.
+            // let the classic dissolve close the flight. `ready` can flip
+            // from 1 to 0 mid-flight (a rotation/resize invalidating the
+            // captured target — see sceneTravelTarget's doc), so every key
+            // the windowed branch below can set must be explicitly restored
+            // here too, or the scene sticks at its last windowed size.
             return {
+              position: "relative" as const,
+              left: 0,
+              top: 0,
+              width: "100%" as const,
+              height: "100%" as const,
+              borderRadius: 0,
+              opacity: 1,
               transform: [
                 { translateX: dx },
                 { translateY: dy },
@@ -167,7 +178,19 @@ export function SharedTransitionScene({
           const target = sceneTravelTarget.value;
           const width = sceneWidth.value;
           const height = sceneHeight.value;
-          if (target.ready !== 1 || width <= 0 || height <= 0) return {};
+          if (target.ready !== 1 || width <= 0 || height <= 0) {
+            // Same mid-flight invalidation as dragStyle above: restore the
+            // identity key set instead of leaving a stale windowed frame's
+            // absolute size/transform stuck in place.
+            return {
+              position: "relative" as const,
+              left: 0,
+              top: 0,
+              width: "100%" as const,
+              height: "100%" as const,
+              transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }],
+            };
+          }
           const q = unitProgress(cardProgress.value);
           const windowWidth = width + (target.width - width) * q;
           const endScale = target.width / width;
