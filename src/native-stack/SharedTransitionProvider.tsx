@@ -628,6 +628,19 @@ export function SharedTransitionProvider({
     "worklet";
     return 1 - cardProgress.value;
   });
+  /**
+   * Plane clock for a close whose scene travels as the card. Early in the
+   * flight the window still frames the near-fullscreen scene, so the planes
+   * HOLD at their detail rects — exactly over their live twins — and only
+   * fly in the late phase, carrying the morph into the landed card instead
+   * of scattering along their own straight-line paths mid-flight.
+   */
+  const reverseTravelPlaneProgress = useDerivedValue(() => {
+    "worklet";
+    const q = Math.max(0, Math.min(1, cardProgress.value));
+    const late = q <= 0.4 ? 0 : (q - 0.4) / 0.6;
+    return 1 - late;
+  });
   const shouldReduceMotion = useSystemReducedMotion(reducedMotion);
   const onFailureRef = React.useRef(onFailure);
   onFailureRef.current = onFailure;
@@ -1866,8 +1879,6 @@ export function SharedTransitionProvider({
       : dismissRegistration != null
       ? 2
       : 0;
-    if (gestureAvailable.value !== nextAvailable) {
-    }
     gestureAvailable.value = nextAvailable;
     gestureCaptureReady.value = dismissGesturePrearmed ? 1 : 0;
     gestureActivationAxis.value =
@@ -2610,12 +2621,12 @@ export function SharedTransitionProvider({
     ownership,
   }: (typeof renderedElements)[number]) => {
     const sessionOwned = ownership === "session";
-    // The closing scene itself travels as the card, and the live source
-    // scene beneath it provides the reveal. The backdrop plane must stay
-    // MOUNTED (its native capture/restore lifecycle gates the session), but
-    // painting its fullscreen residual over the traveling card would only
-    // add a stale ghost — hide the pixels, keep the lifecycle.
-    const hushedBackdrop =
+    // The closing scene itself travels as the card. The source screen below
+    // is detached mid-flight, so the backdrop plane is the ONLY source of
+    // list pixels behind the traveling card: fade-out draws just its START
+    // (source-list) residual at exactly the dismissed fraction, instead of
+    // crossfading a stale fullscreen detail ghost over the moving card.
+    const travelingBackdrop =
       element.kind === "backdrop" &&
       sessionOwned &&
       session?.direction === "close" &&
@@ -2629,9 +2640,16 @@ export function SharedTransitionProvider({
     // A card held under the finger must not interpolate toward the source
     // rect; the backdrop must, so the source scene is revealed behind it.
     // Off a drag the two clocks are identical, so every automatic flight is
-    // byte-for-byte what it was.
+    // byte-for-byte what it was. When the scene itself travels, element
+    // planes ride the late-phase clock instead (see its doc comment).
     const closeProgress =
-      element.kind === "backdrop" ? reverseProgress : reverseCardProgress;
+      element.kind === "backdrop"
+        ? reverseProgress
+        : sessionOwned &&
+          session?.direction === "close" &&
+          sceneTravelTarget.value.ready === 1
+        ? reverseTravelPlaneProgress
+        : reverseCardProgress;
     return (
       <ReanimatedSharedElementTransition
         key={element.transitionId}
@@ -2670,11 +2688,12 @@ export function SharedTransitionProvider({
         start={element.start}
         end={element.end ?? undefined}
         animation={
-          session?.degraded && !element.end
+          travelingBackdrop
+            ? "fade-out"
+            : session?.degraded && !element.end
             ? "fade-out"
             : element.config.animation ?? "move"
         }
-        style={hushedBackdrop ? styles.hidden : undefined}
         resize={element.config.resize ?? "auto"}
         align={element.config.align ?? "auto"}
         debug={element.config.debug}
@@ -2768,6 +2787,4 @@ export const Provider = SharedTransitionProvider;
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   overlay: { position: "absolute", inset: 0 },
-  // Keeps a plane's native lifecycle alive while painting nothing.
-  hidden: { opacity: 0 },
 });

@@ -77,7 +77,7 @@ export function SharedTransitionScene({
   // values, so it pays no per-frame evaluation for them.
   const dragStyle = useAnimatedStyle(
     traveling
-      ? () => {
+      ? (): ViewStyle => {
           "worklet";
           const dx = dragX.value;
           const dy = dragY.value;
@@ -121,9 +121,16 @@ export function SharedTransitionScene({
           };
         }
       : draggable
-      ? () => {
+      ? (): ViewStyle => {
           "worklet";
           return {
+            position: "relative" as const,
+            left: 0,
+            top: 0,
+            width: "100%" as const,
+            height: "100%" as const,
+            borderRadius: 0,
+            opacity: 1,
             transform: [
               { translateX: dragX.value },
               { translateY: dragY.value },
@@ -131,9 +138,22 @@ export function SharedTransitionScene({
             ],
           };
         }
-      : () => {
+      : (): ViewStyle => {
           "worklet";
-          return {};
+          // Reanimated keeps previously-applied keys when a later run stops
+          // returning them, so every key the traveling variant can set must
+          // be explicitly restored here or a degraded close leaves the scene
+          // shrunk and invisible.
+          return {
+            position: "relative" as const,
+            left: 0,
+            top: 0,
+            width: "100%" as const,
+            height: "100%" as const,
+            borderRadius: 0,
+            opacity: 1,
+            transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }],
+          };
         },
     [draggable, traveling]
   );
@@ -142,7 +162,7 @@ export function SharedTransitionScene({
   // hero region stays framed while lower content is clipped away.
   const contentTravelStyle = useAnimatedStyle(
     traveling
-      ? () => {
+      ? (): ViewStyle => {
           "worklet";
           const target = sceneTravelTarget.value;
           const width = sceneWidth.value;
@@ -165,9 +185,16 @@ export function SharedTransitionScene({
             ],
           };
         }
-      : () => {
+      : (): ViewStyle => {
           "worklet";
-          return {};
+          return {
+            position: "relative" as const,
+            left: 0,
+            top: 0,
+            width: "100%" as const,
+            height: "100%" as const,
+            transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }],
+          };
         },
     [traveling]
   );
@@ -193,13 +220,20 @@ export function SharedTransitionScene({
     <SceneContext.Provider value={routeKey}>
       <PrimitiveSharedElement onNode={onNode} style={styles.fill}>
         <Animated.View
-          style={[
-            styles.fill,
-            style,
-            motionStyle,
-            (draggable || traveling) && styles.clip,
-            dragStyle,
-          ]}
+          style={
+            traveling
+              ? // The travel fade owns opacity while closing; the identity
+                // opacity in the other variants must not shadow role fades,
+                // so motionStyle wins whenever the scene is not traveling.
+                [styles.fill, style, motionStyle, styles.clip, dragStyle]
+              : [
+                  styles.fill,
+                  style,
+                  draggable && styles.clip,
+                  dragStyle,
+                  motionStyle,
+                ]
+          }
         >
           <Animated.View style={[styles.fill, contentTravelStyle]}>
             {children}
