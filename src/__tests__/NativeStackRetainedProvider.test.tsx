@@ -252,6 +252,10 @@ function transitions(root: ReactTestInstance) {
   return root.findAllByType("SharedElementTransition" as never);
 }
 
+function hubs(root: ReactTestInstance) {
+  return root.findAllByType("SharedElementProgressHub" as never);
+}
+
 function identity(node: ExactNode | undefined): ExactNode {
   return node ?? emptyIdentity;
 }
@@ -3602,6 +3606,215 @@ describe("gestureAvailable 2-with-nothing-settling regression", () => {
     });
     expect(activate).not.toHaveBeenCalled();
     expect(fail).toHaveBeenCalledTimes(1);
+
+    act(() => tree.unmount());
+  });
+});
+
+describe("progress hub lifecycle", () => {
+  it("keeps hubId stable across ownership changes, parks the clock with no session, and picks the open/reverseCardProgress clocks", async () => {
+    const open = jest.fn();
+    const listSceneOwner = {};
+    const listCardOwner = {};
+    const detailSceneOwner = {};
+    const detailCardOwner = {};
+
+    let tree: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider reducedMotion="never">
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+    act(() => {
+      coordinator!.registerScene("list", listSceneOwner, listScene);
+      coordinator!.registerElement("list", "card", listCardOwner, listCard);
+    });
+
+    let openHubId: unknown;
+    const { backdropId, cardId } = await completeCardOpen({
+      tree,
+      fromRoute: "list",
+      toRoute: "detail",
+      sourceCard: listCard,
+      destinationScene: detailScene,
+      destinationCard: detailCard,
+      destinationSceneOwner: detailSceneOwner,
+      destinationCardOwner: detailCardOwner,
+      action: open,
+      beforeRestore: () => {
+        // Mid-open: the session owns the hub, so its clock is the plain
+        // open progress -- not one of the close-only reverse clocks.
+        const openHubs = hubs(tree.root);
+        expect(openHubs).toHaveLength(1);
+        openHubId = openHubs[0].props.hubId;
+        coordinator!.progress.value = 0.7;
+        expect(hubs(tree.root)[0].props.hubId).toBe(openHubId);
+        expect(hubs(tree.root)[0].props.progress.value).toBeCloseTo(0.7);
+      },
+    });
+    expect(coordinator!.phase).toBe("idle");
+
+    // Idle and retained: no session owns the hub set, so hubId survives
+    // (same planes, same identity) but the clock parks at 1 regardless of
+    // what `progress` itself does.
+    const idleHubs = hubs(tree.root);
+    expect(idleHubs).toHaveLength(1);
+    expect(idleHubs[0].props.hubId).toBe(openHubId);
+    coordinator!.progress.value = 0.3;
+    expect(hubs(tree.root)[0].props.progress.value).toBe(1);
+
+    // A plain "card" id never registers a "surface" layer element, so
+    // sceneTravelTarget stays not-ready and the close clock is
+    // reverseCardProgress, not reverseTravelPlaneProgress.
+    coordinator!.dragHold.value = 0;
+    const closeRequest = {
+      direction: "close" as const,
+      interaction: "interactive" as const,
+      fromRoute: "detail",
+      toRoute: "list",
+      elements: ["card"],
+      action: jest.fn(),
+    };
+    act(() => {
+      expect(coordinator!.begin(closeRequest)).toBe(true);
+    });
+    expect(hubs(tree.root)).toHaveLength(1);
+    expect(hubs(tree.root)[0].props.hubId).toBe(openHubId);
+    coordinator!.progress.value = 0.7;
+    // reverseCardProgress = 1 - progress * (1 - dragHold) = 1 - 0.7 = 0.3
+    expect(hubs(tree.root)[0].props.progress.value).toBeCloseTo(0.3);
+
+    act(() => {
+      expect(coordinator!.settleInteractive(false)).toBe(true);
+    });
+    for (const transitionId of [backdropId, cardId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("idle");
+
+    act(() => tree.unmount());
+  });
+
+  it("selects reverseTravelPlaneProgress for a close whose scene travels (sceneTravelTarget ready)", async () => {
+    const open = jest.fn();
+    const listSceneOwner = {};
+    const listSurfaceOwner = {};
+    const detailSceneOwner = {};
+    const detailSurfaceOwner = {};
+
+    let tree: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider reducedMotion="never">
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+    act(() => {
+      coordinator!.registerScene("list", listSceneOwner, listScene);
+      coordinator!.registerElement(
+        "list",
+        "surface",
+        listSurfaceOwner,
+        listCard
+      );
+      coordinator!.begin({
+        direction: "open",
+        fromRoute: "list",
+        toRoute: "detail",
+        elements: [{ id: "surface", layer: "surface" }],
+        action: open,
+      });
+    });
+
+    const openingSurface = transitions(tree.root).find(
+      (transition) => transition.props.start.node === listCard
+    )!;
+    const surfaceId = openingSurface.props.transitionId;
+    act(() => {
+      openingSurface.props.onMeasure({
+        nativeEvent: {
+          node: "startNode",
+          layout: { x: 10, y: 20, width: 100, height: 140 },
+          style: { borderRadius: 8 },
+        },
+      });
+    });
+    await lifecycle(openingSurface, "start-ready");
+    const openingBackdrop = transitions(tree.root).find(
+      (transition) => transition.props.start.node === rootSnapshot
+    )!;
+    const backdropId = openingBackdrop.props.transitionId;
+    await lifecycle(openingBackdrop, "ready");
+    act(() => {
+      coordinator!.registerScene("detail", detailSceneOwner, detailScene);
+      coordinator!.registerElement(
+        "detail",
+        "surface",
+        detailSurfaceOwner,
+        detailCard
+      );
+    });
+    await lifecycle(
+      transitions(tree.root).find(
+        (transition) => transition.props.transitionId === surfaceId
+      )!,
+      "ready"
+    );
+    await lifecycle(
+      transitions(tree.root).find(
+        (transition) => transition.props.transitionId === backdropId
+      )!,
+      "ready"
+    );
+    for (const transitionId of [surfaceId, backdropId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("idle");
+
+    const dismissOwner = {};
+    const closeRequest = {
+      direction: "close" as const,
+      interaction: "interactive" as const,
+      fromRoute: "detail",
+      toRoute: "list",
+      elements: [{ id: "surface", layer: "surface" }],
+      action: jest.fn(),
+    };
+    act(() => {
+      coordinator!.registerDismissGesture(dismissOwner, {
+        request: closeRequest,
+        distance: 800,
+      });
+    });
+    await parkRetainedTransitions(tree, [surfaceId, backdropId]);
+
+    coordinator!.dragHold.value = 0;
+    act(() => {
+      expect(coordinator!.begin(closeRequest)).toBe(true);
+    });
+    expect(coordinator!.sceneTravelTarget.value.ready).toBe(1);
+    // The hub set now includes the element hub (travels) and the backdrop's
+    // own per-plane clock is separate, so only one hub is expected here.
+    const closeHubs = hubs(tree.root);
+    expect(closeHubs).toHaveLength(1);
+    coordinator!.progress.value = 0.7;
+    // reverseTravelPlaneProgress: q=0.7, late=(0.7-0.4)/0.6=0.5, value=0.5.
+    expect(closeHubs[0].props.progress.value).toBeCloseTo(0.5);
 
     act(() => tree.unmount());
   });
