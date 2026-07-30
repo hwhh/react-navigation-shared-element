@@ -383,8 +383,14 @@ describe("held card drag on the live scene", () => {
     ]);
   });
 
-  it("leaves every other scene untransformed", () => {
-    expect(sceneTransform("some-other-route")).toBeUndefined();
-    expect(sceneTransform(null)).toBeUndefined();
+  it("pins every other scene to an explicit identity transform", () => {
+    // Reanimated keeps previously-applied style keys when a later worklet run
+    // stops returning them. A scene that is not the held card must therefore
+    // return a FULL identity style set — not omit the keys — or a scene that
+    // was ever dragged/traveled stays shrunk and invisible when its role ends
+    // (the blank-screen bug).
+    const identity = [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }];
+    expect(sceneTransform("some-other-route")).toEqual(identity);
+    expect(sceneTransform(null)).toEqual(identity);
   });
 });
