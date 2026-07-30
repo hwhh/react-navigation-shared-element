@@ -3208,6 +3208,79 @@ describe("interruptible opens (settle-window conversion)", () => {
     act(() => tree.unmount());
   });
 
+  it("converts at complete and neuters the open's pending idle reset", async () => {
+    const {
+      backdropId,
+      cardId,
+      close,
+      detailSceneOwner,
+      finishMotion,
+      tree,
+    } = await openToSettleWindow();
+    await finishMotion();
+
+    // Let the open reach `complete` with its idle progress reset scheduled
+    // but not yet executed on the UI runtime.
+    mockDeferUIWork = true;
+    for (const transitionId of [backdropId, cardId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("complete");
+    expect(mockPendingUIWork.length).toBeGreaterThan(0);
+
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 420 }] },
+        { activate: jest.fn(), fail: jest.fn() }
+      );
+    });
+    expect(coordinator!.direction).toBe("close");
+    expect(coordinator!.phase).toBe("rearming");
+
+    // The open's queued reset runs harmlessly after the conversion: it parks
+    // the clock at the close's baseline and its acknowledgement no-ops
+    // against the neutered record instead of clearing the live close.
+    act(() => {
+      mockDeferUIWork = false;
+      flushMockUIWork();
+    });
+    expect(coordinator!.direction).toBe("close");
+    expect(coordinator!.phase).toBe("rearming");
+    expect(coordinator!.progress.value).toBe(0);
+
+    await rearmRetainedTransitions(tree, [backdropId, cardId]);
+    expect(coordinator!.phase).toBe("interacting");
+    act(() => {
+      mockPanHandlers.onEnd?.({ velocityY: 0 });
+      mockPanHandlers.onFinalize?.();
+    });
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(coordinator!.phase).toBe("committing-navigation");
+
+    act(() => coordinator!.registerScene("detail", detailSceneOwner, null));
+    for (const transitionId of [backdropId, cardId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    // The close's own eventual idle reset was not blocked by a stale pending
+    // record, so the coordinator returns to idle.
+    expect(coordinator!.phase).toBe("idle");
+
+    act(() => tree.unmount());
+  });
+
   it("refuses a close that does not match the settling open", async () => {
     const mismatch = jest.fn();
     const { finishMotion, tree } = await openToSettleWindow();

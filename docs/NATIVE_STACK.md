@@ -9,9 +9,9 @@ The division of responsibility is deliberate:
 - `@hwhh/react-native-shared-element` captures, measures, renders, hides, and restores exact native nodes.
 - Reanimated 4 supplies one UI-thread `SharedValue<number>` for every element in a session.
 - This package owns the deterministic capture/readiness/restoration protocol.
-- A paired native-hierarchy backdrop crossfades source and destination residual
-  scenes. `Scene` supplies the route-opacity fallback only when that root
-  capture is unavailable.
+- A one-sided native-hierarchy backdrop fades the source residual scene out
+  over the live destination. `Scene` supplies the route-opacity fallback only
+  when that root capture is unavailable.
 - The active clone surface is an absolute provider sibling on both platforms. It stays in the same mounted Fabric
   surface as its lifecycle event target, above the app-owned navigator.
 - Your app owns the navigator and supplies the open or close action.
@@ -48,14 +48,17 @@ belong only to the root and `./js-stack` legacy adapter.
 
 Each screen should keep its real background on `Scene` (or one of its
 descendants). The provider captures the committed mounted native hierarchy
-after its shared source leases are active. Once the destination semantic and
-surface leases are ready, it captures the same stable hierarchy again as a
-separate immutable destination residual. Those two planes crossfade behind the
-shared card; the live route scenes stay opaque and neither root endpoint is
-concealed. The coordinated options helper makes only native-stack's outer card
-transparent; no app-authored transparent-route contract is required. Fabric
-roots use a bounded UIKit hierarchy raster on iOS and a forced full-view
-capture on Android; neither path recursively walks the React tree.
+once, after its shared source leases are active, and that single source
+residual is the backdrop's whole life: during the open flight it fades out
+above the live destination scene (which carries pixel-identical content with
+the same shared-element holes, so the reveal is exact), and a retained close
+fades the same raster back in. There is no second whole-window capture at
+destination readiness. The live route scenes stay opaque and the root endpoint
+is never concealed. The coordinated options helper makes only native-stack's
+outer card transparent; no app-authored transparent-route contract is
+required. Fabric roots use a bounded UIKit hierarchy raster on iOS and a
+forced full-view capture on Android; neither path recursively walks the React
+tree.
 
 Completed return capsules remain mounted at progress `1`. When a close starts,
 the provider supplies a direction-independent UI-thread derived value
@@ -216,8 +219,8 @@ preset used by the helper. It disables the competing navigator animation and
 gesture, hides the native header, and keeps an ordinary `card` presentation.
 The outer native-stack card is transparent so the previous route remains
 available beneath the provider compositor. Each scene content tree paints its
-own final background; the paired residual captures own continuity during
-coordinated motion.
+own final background; the backdrop's source residual capture owns continuity
+during coordinated motion.
 
 ### Coordinating every removal path
 
@@ -375,16 +378,17 @@ The protocol is intentionally strict:
 4. Dispatch the opening navigation only after all source barriers.
 5. Capture foreground destinations first, then refresh their owning surface
    with those nested pixels concealed.
-6. With every destination lease still active, capture the stable provider root
-   again as an independent destination residual. Keep both root leases visible
-   and start the residual crossfade plus every shared element from the same
-   Reanimated shared value.
+6. Start motion once every destination lease is ready. The backdrop keeps its
+   single one-sided source residual and fades it out over the live destination
+   from the same Reanimated shared value that drives every shared element; no
+   destination residual is captured.
 7. On each successful nested opening, push an inactive return capsule with
    immutable START captures and concrete endpoint identities. Opening MOVE is
    permitted to capture only selected START pixels, so this capsule is not yet
    interactive-ready. At the next committed idle boundary, after queued remote
-   publications flush, refresh foreground ENDs at endpoint progress, then their
-   owning surface, then the destination residual. Park the capture only after
+   publications flush, refresh foreground ENDs at endpoint progress, then
+   their owning surface (the one-sided backdrop has nothing to refresh). Park
+   the capture only after
    every tier reports `ready` and then `restored`. The next drag reuses those
    current END pixels without a capture barrier and publishes its full
    accumulated translation on the first overlay commit. Scroll-top, route
@@ -419,8 +423,8 @@ ownership tokens make late ref cleanup idempotent and prevent an old component f
 ## Measuring a transition
 
 An opening is mostly invisible. Before motion can start, the coordinator serializes the source element captures, a
-whole-window residual raster of the source, the navigation dispatch and the destination screen's entire first render, the
-destination element captures, and a second whole-window residual raster. Only after all of that does the clock start. So
+whole-window residual raster of the source, the navigation dispatch and the destination screen's entire first render, and
+the destination element captures. Only after all of that does the clock start. So
 when an expansion "feels laggy", the question is always *which* of those terms is large — and a phase timeout produces
 dead time followed by an instant jump to the end state, which looks the same as a slow-but-working transition and has a
 completely different cause.
@@ -446,8 +450,8 @@ completely different cause.
 Read it as follows. `sourceMs + destinationMs` is the pre-roll, and none of it moves. `flightMs` is the only interval the
 user sees animating; if it is much shorter than the configured duration, the clock ended early. `tailMs` is time after
 the motion finished during which the input shield is still up, so the screen looks arrived but rejects touches. `phases`
-gives the dwell time of each phase in order, which is how you find a single slow capture barrier — note that
-`capturing-backdrop` appears **twice** on an open, once per whole-window raster. A non-null `failure` means you are
+gives the dwell time of each phase in order, which is how you find a single slow capture barrier — `capturing-backdrop`
+appears once per open (the source residual; there is no destination-side raster). A non-null `failure` means you are
 looking at the degradation path, not the animation.
 
 `sourceMs` and `destinationMs` are **null on every close**, and on any session that failed before dispatching
@@ -490,11 +494,21 @@ fling) counts toward the dismiss commit; upward intent always stays with the
 scroll view. Once the card is grabbed it follows the finger in two dimensions,
 shrinking toward `dismissDragScaleFloor` (default `0.86`) as it travels.
 
-A drag that starts while the opening flight is still settling is kept pending
-rather than failed: the moment the retained return point lands, the touch the
-user is still holding activates with its accumulated travel. Lateral movement is
-unresisted; travel back above the origin is rubber-banded, because there is
-nothing above the open position to travel toward.
+Opens are interruptible at motion-complete. A drag that starts while the
+opening flight is still animating is kept pending rather than failed, and the
+first commit after the last motion frame publishes dismiss availability: the
+completed open hands its already-captured planes to a retained close in place
+(`interrupt-open`), so the touch the user is still holding activates there
+with its accumulated travel — the card comes to the finger while the close
+rearms its END pixels on demand — instead of waiting for teardown, the idle
+acknowledgement, and the invisible prearm cycle. A programmatic close (back
+button, `begin`) arriving in that settle window converts the same way and
+flies immediately. Cancelling an interrupted close re-retains the return point
+with its freshly rearmed capture, so the next drag is finger-synchronous.
+Design notes, including the follow-up for true mid-flight reversal, live in
+`docs/INTERRUPTIBLE.md`. Lateral movement is unresisted; travel back above the
+origin is rubber-banded, because there is nothing above the open position to
+travel toward.
 
 Two clocks run during the hold. The scene backdrop keeps following the downward
 channel, so the source scene dissolves in behind the card exactly as far as the

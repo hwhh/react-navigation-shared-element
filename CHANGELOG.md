@@ -9,6 +9,44 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 
 ### Added
 
+- **Opens are interruptible at motion-complete.** Dismiss availability used to
+  land only after the completed open's full teardown — restoration, the idle
+  progress-reset acknowledgement, two idle boundaries and an invisible prearm
+  cycle (~1.3–2.8 s after tap). At motion-complete the open session already
+  *is* a return capsule (immutable STARTs, concrete ready END identities), so
+  a close arriving in that settle window now converts the open in place: a new
+  `interrupt-open` state transition atomically replaces the finished open with
+  a retained close built from the open's own elements — same native hosts,
+  same transition ids, reactivated through the standard dormant/rearm
+  sequence. Availability publishes at the first commit after the last motion
+  frame, so a touch the tri-state pan kept PENDING through the flight activates
+  there with its accumulated travel and the live scene follows the finger while
+  the END pixels rearm. Programmatic closes (back button, `begin`) in the
+  settle window convert and fly the same way; a cancelled interrupted close
+  re-retains the capsule with its freshly rearmed capture, so the next drag is
+  finger-synchronous. Public interactive callers and reduced motion keep their
+  strict paths. Full design — including the mid-`animating` "reverse-open"
+  follow-up and why the retained-close route cannot run mid-flight — in
+  `docs/INTERRUPTIBLE.md`.
+
+### Changed
+
+- **One whole-window raster per open, not two.** The second root capture (the
+  immutable destination residual, taken after destination leases were ready)
+  is retired from the open's pre-motion critical path. The backdrop is now
+  one-sided for its whole life: captured once as the source residual and drawn
+  `fade-out` — at progress p it fades at opacity 1−p over the live destination
+  beneath, which carries pixel-identical content with the same shared-element
+  holes, so the reveal is exact. The scene-travel close already drew only the
+  source residual, and the fallback dissolve close now fades it over the
+  *live* detail (strictly fresher than the retired raster). Prearm/rearm no
+  longer refresh a backdrop END. `capturing-backdrop` therefore appears once
+  per open in `onTiming` phase dwell. Trade-off: a destination mutation racing
+  the flight becomes visible behind the flying card instead of after it;
+  publication-gated apps are unaffected.
+
+### Added
+
 - **The whole screen now travels as the card on close.** A closing scene
   becomes a shrinking rounded WINDOW that morphs from fullscreen onto the
   measured source-card rect (the reference card-close), its content easing to
