@@ -104,6 +104,17 @@ export type SharedTransitionAction =
       sessionId: number;
       failure?: SharedTransitionFailure;
     }
+  | {
+      /**
+       * Atomically replaces a cleanly finished open with a retained close
+       * built from the open's own elements, so a dismiss that arrives during
+       * the open's settle window reuses the already-captured planes instead
+       * of waiting for teardown, idle acknowledgement, and prearm.
+       */
+      type: "interrupt-open";
+      sessionId: number;
+      session: SharedTransitionSession;
+    }
   | { type: "clear"; sessionId: number };
 
 export const initialSharedTransitionState: SharedTransitionState = {
@@ -138,6 +149,36 @@ export function canClearCompletedSession(
         (session.navigation === "action" ||
           session.navigation === "fallback")) ||
       !sourceRouteMounted)
+  );
+}
+
+/**
+ * True while an open can hand its planes to a close without any new capture.
+ *
+ * The window is "motion complete, session not yet cleared": in `restoring`
+ * and `complete` the session is inactive, so every native host has already
+ * performed its synchronous restore-and-retain — reactivating those hosts is
+ * the same dormant-reactivation sequence a post-idle retained close uses.
+ * The backdrop requirement is a rendering invariant, not a capture one: with
+ * a backdrop both live routes compose at full opacity, so parking the shared
+ * clock between the conversion's commits changes no visible pixel; without
+ * one the entering scene's opacity follows the clock directly and the park
+ * would blank the live destination for a frame.
+ */
+export function canInterruptOpenSession(
+  session: SharedTransitionSession
+): boolean {
+  return (
+    session.direction === "open" &&
+    !session.retained &&
+    (session.phase === "restoring" || session.phase === "complete") &&
+    session.failure == null &&
+    session.outcome !== "cancelled" &&
+    (session.navigation === "action" || session.navigation === "fallback") &&
+    session.elements.some((element) => element.kind === "backdrop") &&
+    session.elements.every(
+      (element) => element.kind === "backdrop" || element.end != null
+    )
   );
 }
 
@@ -874,6 +915,21 @@ export function sharedTransitionReducer(
         })),
       },
     };
+  }
+
+  if (action.type === "interrupt-open") {
+    // The provider evaluates the same predicate synchronously before
+    // dispatching, so a refusal here is defense-in-depth: a refused dispatch
+    // would strand the provider's handed-over bookkeeping.
+    if (
+      !canInterruptOpenSession(session) ||
+      action.session.direction !== "close" ||
+      !action.session.retained ||
+      action.session.id === session.id
+    ) {
+      return state;
+    }
+    return { session: action.session };
   }
 
   if (action.type === "force-complete") {

@@ -21,6 +21,7 @@ import { scheduleOnUI } from "react-native-worklets";
 
 import {
   consumeReturnCapsule,
+  createInterruptedReturnCapsule,
   createRetainedCloseSession,
   createReturnCapsule,
   findReturnCapsule,
@@ -68,6 +69,7 @@ import {
 } from "./renderSelection";
 import {
   canClearCompletedSession,
+  canInterruptOpenSession,
   captureInactivityMilestone,
   createSharedTransitionSession,
   initialSharedTransitionState,
@@ -233,6 +235,64 @@ type PendingInteractiveSettlement = {
   startReceived: boolean;
   completed: boolean;
 };
+
+/**
+ * The completed open in the settle window that this close request may take
+ * over, or null. Motion-complete is what makes the hand-off sound: in
+ * `restoring`/`complete` the session is inactive, so every native host has
+ * already restored synchronously and retained its capture — reactivating them
+ * for the close is the same sequence a post-idle retained close uses.
+ */
+function interruptibleOpenForRequest(
+  session: SharedTransitionSession | null,
+  request: Pick<
+    SharedTransitionRequest,
+    "direction" | "fromRoute" | "toRoute" | "elements"
+  >
+): SharedTransitionSession | null {
+  if (
+    !session ||
+    request.direction !== "close" ||
+    !canInterruptOpenSession(session) ||
+    !returnCapsuleMatches(
+      {
+        fromRoute: session.fromRoute,
+        toRoute: session.toRoute,
+        elements: session.elements,
+        captureReady: false,
+      },
+      request
+    )
+  ) {
+    return null;
+  }
+  return session;
+}
+
+/**
+ * Parks the shared clock at the converted close's baseline. Scheduled before
+ * the `interrupt-open` dispatch, so FIFO ordering guarantees it runs before
+ * any later activation or motion start for the close. While the open's planes
+ * are inactive (they are, in `restoring`/`complete`) the park is invisible.
+ */
+function parkProgressForConversion(
+  progress: SharedValue<number>,
+  interactiveReady: SharedValue<number>,
+  gestureSettled: SharedValue<number>,
+  respectSettle: number
+) {
+  "worklet";
+  if (respectSettle === 1 && gestureSettled.value !== 0) {
+    // The finger already released and its terminal settle owns the clock; its
+    // commit/cancel targets are already correct under close semantics
+    // (commit -> 1, cancel -> 0, seeded from gestureProgress). Cancelling it
+    // here would strand the session in `animating` until the watchdog.
+    return;
+  }
+  cancelAnimation(progress);
+  interactiveReady.value = 0;
+  progress.value = 0;
+}
 
 function resetProgressForIdle(
   progress: SharedValue<number>,
@@ -813,7 +873,14 @@ export function SharedTransitionProvider({
         pendingPrearmRequest.current ??= { request, options };
         return true;
       }
-      if (locked.current) return false;
+      // A close that lands while a cleanly finished open is still settling
+      // does not have to wait for teardown + prearm: the open's planes already
+      // contain both endpoints, so it can be converted in place. Anything else
+      // under the lock is refused exactly as before.
+      const interrupted = locked.current
+        ? interruptibleOpenForRequest(sessionRef.current, request)
+        : null;
+      if (locked.current && !interrupted) return false;
 
       let elements: readonly ResolvedSharedTransitionElement[];
       let duration: number;
@@ -831,6 +898,11 @@ export function SharedTransitionProvider({
         elements = normalizeTransitionElements(request.elements);
         duration = transitionDuration(request, elements, durationDefaults);
       } catch (error) {
+        // `invokeImmediate` dispatches navigation and releases the lock; that
+        // must not happen while the settling open still owns the session, so
+        // an interrupted-window request degrades to the ordinary busy refusal
+        // and the caller's idle retry.
+        if (interrupted) return false;
         invokeImmediate(request, {
           code: "invalid-request",
           message:
@@ -842,6 +914,7 @@ export function SharedTransitionProvider({
       }
 
       if (shouldReduceMotion || duration === 0) {
+        if (interrupted) return false;
         // No overlay will ever run, so let apps use their ordinary route and
         // navigator options instead of permanently marking the route as a
         // coordinated one. The app-owned fallback remains optional.
@@ -850,12 +923,14 @@ export function SharedTransitionProvider({
       }
 
       if (request.direction === "close") {
-        const match = findReturnCapsule(capsules, request);
-        if (!match) {
+        const match = interrupted ? null : findReturnCapsule(capsules, request);
+        if (!interrupted && !match) {
           invokeImmediate(request, null, true);
           return true;
         }
-        const { capsule } = match;
+        const capsule = interrupted
+          ? createInterruptedReturnCapsule(interrupted)
+          : match!.capsule;
         if (
           request.interaction === "interactive" &&
           !capsule.captureReady &&
@@ -933,6 +1008,29 @@ export function SharedTransitionProvider({
           interaction: request.interaction ?? "automatic",
           prearmed: capsule.captureReady,
         });
+        if (interrupted) {
+          // Finalize the open's bookkeeping that the skipped teardown owned.
+          // Neutering the pending idle-reset record makes its eventual UI
+          // acknowledgement a no-op (and un-blocks the close's own reset);
+          // the reset worklet itself, if already queued, only parks progress
+          // at 0 — the close's correct baseline.
+          pendingIdleProgressReset.current = null;
+          emitTiming(interrupted);
+          scheduleOnUI(
+            parkProgressForConversion,
+            progress,
+            interactiveReady,
+            gestureSettled,
+            request.interaction === "interactive" ? 1 : 0
+          );
+          beginTiming(closeSession);
+          dispatch({
+            type: "interrupt-open",
+            sessionId: interrupted.id,
+            session: closeSession,
+          });
+          return true;
+        }
         beginTiming(closeSession);
         dispatch({ type: "begin", session: closeSession });
         // Preserve the retained native hosts until the active session exists.
@@ -1036,6 +1134,7 @@ export function SharedTransitionProvider({
       beginTiming,
       capsules,
       durationDefaults,
+      emitTiming,
       gestureProgress,
       gestureBaselineTranslationY,
       gestureSettled,
@@ -1075,9 +1174,15 @@ export function SharedTransitionProvider({
       if (prearming != null && returnCapsuleMatches(prearming, request)) {
         return true;
       }
+      // A cleanly finished open whose motion just ended can hand its planes
+      // to this close directly (`interrupt-open`), so availability lands at
+      // the first commit after the last motion frame — a touch the tri-state
+      // pan kept PENDING through the flight activates here — instead of
+      // after restoration, the idle acknowledgement, and the prearm cycle.
+      if (interruptibleOpenForRequest(session, request)) return true;
       return !locked.current && findReturnCapsule(capsules, request) != null;
     },
-    [capsules, prearmSession, shouldReduceMotion]
+    [capsules, prearmSession, session, shouldReduceMotion]
   );
 
   /** The stricter question: can an interactive close start finger-synchronous? */

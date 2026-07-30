@@ -1,4 +1,5 @@
 import {
+  canInterruptOpenSession,
   normalizeTransitionElements,
   type SessionElement,
   type SharedTransitionSession,
@@ -72,6 +73,31 @@ export function createReturnCapsule(
     // Opening MOVE transitions are allowed to capture only their selected
     // START pixels. A close needs current END pixels, so the provider must
     // explicitly idle-prearm this capsule before interactive use.
+    captureReady: false,
+  };
+}
+
+/**
+ * Builds a return point from an open whose motion has finished but whose
+ * session has not been cleared yet. The elements already contain an immutable
+ * START capture and a concrete ready END identity — the flight required both —
+ * so a close can consume them directly; only END pixels may be stale, which is
+ * exactly what `captureReady: false` (the on-demand rearm) expresses.
+ */
+export function createInterruptedReturnCapsule(
+  session: SharedTransitionSession
+): ReturnCapsule {
+  if (!canInterruptOpenSession(session)) {
+    throw new Error(
+      "Only a cleanly finished opening can hand its planes to a close"
+    );
+  }
+  return {
+    fromRoute: session.fromRoute,
+    toRoute: session.toRoute,
+    elements: session.elements.map((element) =>
+      element.restored ? { ...element, restored: false } : element
+    ),
     captureReady: false,
   };
 }

@@ -2897,3 +2897,339 @@ describe("retained interactive card lifecycle", () => {
     globalThis.cancelAnimationFrame = previousCancelFrame;
   });
 });
+
+describe("interruptible opens (settle-window conversion)", () => {
+  const previousRequestFrame = globalThis.requestAnimationFrame;
+  const previousCancelFrame = globalThis.cancelAnimationFrame;
+  let nextFrame = 1;
+
+  beforeEach(() => {
+    // committing-navigation -> destination-revealed hops on two frames.
+    globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+      callback(0);
+      return nextFrame++;
+    }) as typeof globalThis.requestAnimationFrame;
+    globalThis.cancelAnimationFrame = jest.fn();
+  });
+
+  afterEach(() => {
+    globalThis.requestAnimationFrame = previousRequestFrame;
+    globalThis.cancelAnimationFrame = previousCancelFrame;
+    mockDeferJSWork = false;
+    flushMockJSWork();
+    mockDeferUIWork = false;
+    flushMockUIWork();
+  });
+
+  /**
+   * Drives an open up to (but not through) its settle window. The detail
+   * screen registers its dismiss hook mid-open, exactly as a real screen
+   * mounts it after the navigation dispatch. `finishMotion` then completes
+   * the flight, leaving the session in `restoring` — motion over, teardown
+   * (restored pulses, idle ack, prearm) not yet run.
+   */
+  async function openToSettleWindow({
+    open = jest.fn(),
+    close = jest.fn(),
+  }: { open?: jest.Mock; close?: jest.Mock } = {}) {
+    let tree!: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider reducedMotion="never">
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+    act(() => {
+      coordinator!.registerScene("list", {}, listScene);
+      coordinator!.registerElement("list", "card", {}, listCard);
+    });
+    act(() => {
+      expect(
+        coordinator!.begin({
+          direction: "open",
+          fromRoute: "list",
+          toRoute: "detail",
+          elements: ["card"],
+          action: open,
+        })
+      ).toBe(true);
+    });
+    const card = transitions(tree.root).find(
+      (transition) =>
+        transition.props.active && transition.props.start.node === listCard
+    )!;
+    const cardId = card.props.transitionId;
+    await lifecycle(card, "start-ready");
+    const backdrop = transitions(tree.root).find(
+      (transition) =>
+        transition.props.active && transition.props.start.node === rootSnapshot
+    )!;
+    const backdropId = backdrop.props.transitionId;
+    await lifecycle(backdrop, "ready");
+    const closeRequest = {
+      direction: "close" as const,
+      interaction: "interactive" as const,
+      fromRoute: "detail",
+      toRoute: "list",
+      elements: ["card"],
+      action: close,
+    };
+    const detailSceneOwner = {};
+    act(() => {
+      coordinator!.registerScene("detail", detailSceneOwner, detailScene);
+      coordinator!.registerElement("detail", "card", {}, detailCard);
+      coordinator!.registerDismissGesture(
+        {},
+        { request: closeRequest, distance: 800 }
+      );
+    });
+    expect(open).toHaveBeenCalledTimes(1);
+
+    const finishMotion = async () => {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === cardId
+        )!,
+        "ready"
+      );
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === backdropId
+        )!,
+        "ready"
+      );
+      // The mocked clock completes instantly, so the open is at
+      // motion-complete: inactive, restore pulses still outstanding.
+      expect(coordinator!.phase).toBe("restoring");
+      expect(coordinator!.direction).toBe("open");
+    };
+
+    return {
+      backdropId,
+      cardId,
+      close,
+      closeRequest,
+      detailSceneOwner,
+      finishMotion,
+      tree,
+    };
+  }
+
+  it("converts a drag during the settle window into the close", async () => {
+    const {
+      backdropId,
+      cardId,
+      close,
+      closeRequest,
+      detailSceneOwner,
+      finishMotion,
+      tree,
+    } = await openToSettleWindow();
+    await finishMotion();
+    // The strict public probe still demands a parked capture; only the
+    // package pan (which rearms on demand) may start here.
+    expect(coordinator!.canBeginInteractive(closeRequest)).toBe(false);
+
+    const activate = jest.fn();
+    const fail = jest.fn();
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 420 }] },
+        { activate, fail }
+      );
+    });
+    expect(fail).not.toHaveBeenCalled();
+    expect(activate).toHaveBeenCalledTimes(1);
+    // The completed open handed its planes to a retained close in place:
+    // no teardown, no idle ack, no prearm ran first.
+    expect(coordinator!.direction).toBe("close");
+    expect(coordinator!.phase).toBe("rearming");
+    // Same native hosts: the planes never unmounted.
+    expect(
+      transitions(tree.root)
+        .map((transition) => transition.props.transitionId)
+        .sort()
+    ).toEqual([backdropId, cardId].sort());
+
+    await rearmRetainedTransitions(tree, [backdropId, cardId]);
+    expect(coordinator!.phase).toBe("interacting");
+    // The drag's accumulated travel published on activation, so the surface
+    // is under the finger, not trailing it.
+    expect(coordinator!.interactiveReady.value).toBe(1);
+    expect(coordinator!.progress.value).toBeCloseTo(0.4);
+
+    act(() => {
+      mockPanHandlers.onUpdate?.({ translationY: 400 });
+    });
+    expect(coordinator!.progress.value).toBeCloseTo(0.5);
+
+    act(() => {
+      mockPanHandlers.onEnd?.({ velocityY: 0 });
+      mockPanHandlers.onFinalize?.();
+    });
+    // The interrupted close dispatches the dismiss navigation (goBack):
+    // the open's own navigation already committed and its gate is spent.
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(coordinator!.phase).toBe("committing-navigation");
+
+    act(() => coordinator!.registerScene("detail", detailSceneOwner, null));
+    for (const transitionId of [backdropId, cardId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("idle");
+
+    act(() => tree.unmount());
+  });
+
+  it("keeps a touch during the open pending and activates it at motion-complete", async () => {
+    const { finishMotion, tree } = await openToSettleWindow();
+
+    const activate = jest.fn();
+    const fail = jest.fn();
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 420 }] },
+        { activate, fail }
+      );
+    });
+    // Motion has not completed: the touch is neither failed nor activated.
+    expect(fail).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
+    expect(coordinator!.direction).toBe("open");
+
+    await finishMotion();
+    // The held finger's next sample activates with its accumulated travel.
+    act(() => {
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 460 }] },
+        { activate, fail }
+      );
+    });
+    expect(fail).not.toHaveBeenCalled();
+    expect(activate).toHaveBeenCalledTimes(1);
+    expect(coordinator!.direction).toBe("close");
+    expect(coordinator!.phase).toBe("rearming");
+    expect(coordinator!.gestureProgress.value).toBeCloseTo(0.45);
+
+    act(() => tree.unmount());
+  });
+
+  it("re-retains the capsule when the interrupted close cancels", async () => {
+    const { backdropId, cardId, close, closeRequest, finishMotion, tree } =
+      await openToSettleWindow();
+    await finishMotion();
+
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 360 }] },
+        { activate: jest.fn(), fail: jest.fn() }
+      );
+    });
+    expect(coordinator!.phase).toBe("rearming");
+    await rearmRetainedTransitions(tree, [backdropId, cardId]);
+    expect(coordinator!.phase).toBe("interacting");
+
+    // Release below the commit threshold: the close cancels back onto the
+    // still-open detail screen.
+    act(() => {
+      mockPanHandlers.onEnd?.({ velocityY: 0 });
+      mockPanHandlers.onFinalize?.();
+    });
+    expect(close).not.toHaveBeenCalled();
+    expect(coordinator!.phase).toBe("restoring");
+    for (const transitionId of [backdropId, cardId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("idle");
+    // The synthesized capsule was retained with its END freshly rearmed, so
+    // the next drag is finger-synchronous.
+    expect(coordinator!.canBeginInteractive(closeRequest)).toBe(true);
+
+    act(() => tree.unmount());
+  });
+
+  it("converts a programmatic close during the settle window", async () => {
+    const buttonClose = jest.fn();
+    const { backdropId, cardId, detailSceneOwner, finishMotion, tree } =
+      await openToSettleWindow();
+    await finishMotion();
+
+    act(() => {
+      expect(
+        coordinator!.begin({
+          direction: "close",
+          fromRoute: "detail",
+          toRoute: "list",
+          elements: ["card"],
+          action: buttonClose,
+        })
+      ).toBe(true);
+    });
+    expect(coordinator!.direction).toBe("close");
+    expect(coordinator!.phase).toBe("rearming");
+    expect(buttonClose).not.toHaveBeenCalled();
+
+    await rearmRetainedTransitions(tree, [backdropId, cardId]);
+    // Automatic motion starts from the parked clock and (instantly, under the
+    // mocked clock) commits navigation.
+    expect(coordinator!.phase).toBe("committing-navigation");
+    expect(buttonClose).toHaveBeenCalledTimes(1);
+
+    act(() => coordinator!.registerScene("detail", detailSceneOwner, null));
+    for (const transitionId of [backdropId, cardId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("idle");
+
+    act(() => tree.unmount());
+  });
+
+  it("refuses a close that does not match the settling open", async () => {
+    const mismatch = jest.fn();
+    const { finishMotion, tree } = await openToSettleWindow();
+    await finishMotion();
+
+    act(() => {
+      expect(
+        coordinator!.begin({
+          direction: "close",
+          fromRoute: "detail",
+          toRoute: "elsewhere",
+          elements: ["card"],
+          action: mismatch,
+        })
+      ).toBe(false);
+    });
+    expect(mismatch).not.toHaveBeenCalled();
+    expect(coordinator!.direction).toBe("open");
+    expect(coordinator!.phase).toBe("restoring");
+
+    act(() => tree.unmount());
+  });
+});

@@ -1,4 +1,5 @@
 import {
+  createInterruptedReturnCapsule,
   createRetainedCloseSession,
   createReturnCapsule,
 } from "../native-stack/capsule";
@@ -9,6 +10,7 @@ import {
 import { nodeIdentity } from "../native-stack/registry";
 import {
   canClearCompletedSession,
+  canInterruptOpenSession,
   captureInactivityMilestone,
   createSharedTransitionSession,
   initialSharedTransitionState,
@@ -1104,5 +1106,182 @@ describe("native-stack shared transition state machine", () => {
 
     immediateNavigationCallback({ action }, true)();
     expect(action).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("interrupted opens", () => {
+  function finishedOpenSession(
+    phase: "restoring" | "complete" = "complete",
+    overrides: Partial<SharedTransitionSession> = {}
+  ): SharedTransitionSession {
+    const created = createSharedTransitionSession({
+      id: 21,
+      firstTransitionId: 301,
+      direction: "open",
+      fromRoute: "list",
+      toRoute: "detail",
+      duration: 600,
+      motion: "timing",
+      elements: normalizeTransitionElements(["photo", "title"]),
+      sources: new Map([
+        ["photo", endpoint(1)],
+        ["title", endpoint(2)],
+      ]),
+      destinations: new Map([
+        ["photo", endpoint(11)],
+        ["title", endpoint(12)],
+      ]),
+      backdrop: endpoint(50),
+    });
+    return {
+      ...created,
+      phase,
+      active: false,
+      navigation: "action",
+      elements: created.elements.map((element) => ({
+        ...element,
+        startReady: true,
+        endReady: element.end != null,
+        ready: true,
+        restored: phase === "complete",
+      })),
+      ...overrides,
+    };
+  }
+
+  function interruptedClose(open: SharedTransitionSession, id = 22) {
+    return createRetainedCloseSession({
+      id,
+      capsule: createInterruptedReturnCapsule(open),
+      duration: 360,
+      motion: "timing",
+      interaction: "interactive",
+    });
+  }
+
+  it.each(["restoring", "complete"] as const)(
+    "replaces a cleanly finished open at %s with its converted close",
+    (phase) => {
+      const open = finishedOpenSession(phase);
+      const close = interruptedClose(open);
+      const state = reduce(
+        { session: open },
+        { type: "interrupt-open", sessionId: open.id, session: close }
+      );
+
+      expect(state.session).toBe(close);
+      expect(state.session).toMatchObject({
+        direction: "close",
+        retained: true,
+        prearmed: false,
+        phase: "rearming",
+        fromRoute: "detail",
+        toRoute: "list",
+        navigation: "deferred",
+        active: true,
+      });
+      // Same native hosts: the planes never unmount, so no re-capture of the
+      // immutable STARTs and no new endpoint identities.
+      expect(
+        state.session!.elements.map((element) => element.transitionId)
+      ).toEqual(open.elements.map((element) => element.transitionId));
+      expect(state.session!.elements[1].start).toBe(open.elements[1].start);
+      expect(state.session!.elements[1].end).toBe(open.elements[1].end);
+    }
+  );
+
+  it("refuses the hand-off outside the settle window", () => {
+    const open = finishedOpenSession();
+    const close = interruptedClose(open);
+
+    for (const current of [
+      { ...open, phase: "animating" as const },
+      { ...open, phase: "ready" as const },
+      {
+        ...open,
+        failure: {
+          code: "animation-timeout",
+          message: "timed out",
+        } as SharedTransitionFailure,
+      },
+      { ...open, outcome: "cancelled" as const },
+      { ...open, navigation: "pending" as const },
+      { ...open, retained: true },
+      {
+        ...open,
+        elements: open.elements.filter(
+          (element) => element.kind !== "backdrop"
+        ),
+      },
+    ]) {
+      expect(canInterruptOpenSession(current)).toBe(false);
+      expect(
+        reduce(
+          { session: current },
+          { type: "interrupt-open", sessionId: current.id, session: close }
+        ).session
+      ).toBe(current);
+    }
+  });
+
+  it("refuses a mismatched id or a non-retained replacement", () => {
+    const open = finishedOpenSession();
+    expect(canInterruptOpenSession(open)).toBe(true);
+
+    const close = interruptedClose(open);
+    expect(
+      reduce(
+        { session: open },
+        { type: "interrupt-open", sessionId: open.id + 1, session: close }
+      ).session
+    ).toBe(open);
+    expect(
+      reduce(
+        { session: open },
+        {
+          type: "interrupt-open",
+          sessionId: open.id,
+          session: { ...close, retained: false },
+        }
+      ).session
+    ).toBe(open);
+    expect(
+      reduce(
+        { session: open },
+        {
+          type: "interrupt-open",
+          sessionId: open.id,
+          session: { ...close, direction: "open" as const },
+        }
+      ).session
+    ).toBe(open);
+  });
+
+  it("runs the converted close through the ordinary retained lifecycle", () => {
+    const open = finishedOpenSession("restoring");
+    const close = interruptedClose(open);
+    let state = reduce(
+      { session: open },
+      { type: "interrupt-open", sessionId: open.id, session: close }
+    );
+
+    // A straggling restored pulse from the interrupted open's teardown is
+    // ignored by the rearming close instead of corrupting it.
+    state = event(state, 1, "restored");
+    expect(state.session).toBe(close);
+
+    for (const index of [1, 2, 0]) {
+      state = event(state, index, "ready");
+    }
+    expect(state.session?.phase).toBe("ready");
+
+    state = reduce(state, { type: "start-motion", sessionId: close.id });
+    expect(state.session?.phase).toBe("interacting");
+    state = reduce(state, { type: "settle-interaction", sessionId: close.id });
+    state = reduce(state, { type: "finish-motion", sessionId: close.id });
+    expect(state.session).toMatchObject({
+      phase: "committing-navigation",
+      outcome: "committed",
+    });
   });
 });
