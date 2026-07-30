@@ -544,6 +544,59 @@ describe("native-stack shared transition state machine", () => {
     expect(shouldDispatchNavigation(state.session!)).toBe(false);
   });
 
+  it("force-fails an interacting session (the interacting watchdog's path)", () => {
+    // `interacting` is host-driven (a public `settleInteractive` caller, or
+    // the package-owned pan) with no other deadline. The provider's watchdog
+    // recovers a session whose gesture never settles by dispatching `fail`
+    // exactly like every other phase's timeout — this is that path.
+    const opened = {
+      ...session("open", true),
+      phase: "complete" as const,
+      active: false,
+      elements: session("open", true).elements.map((element) => ({
+        ...element,
+        startReady: true,
+        endReady: true,
+        ready: true,
+        restored: true,
+      })),
+    };
+    const capsule = createReturnCapsule(opened);
+    let state = reduce(initialSharedTransitionState, {
+      type: "begin",
+      session: createRetainedCloseSession({
+        id: 12,
+        capsule,
+        duration: 520,
+        motion: "timing",
+        interaction: "interactive",
+        prearmed: false,
+      }),
+    });
+    state = event(state, 0, "ready");
+    state = event(state, 1, "ready");
+    state = reduce(state, { type: "start-motion", sessionId: 12 });
+    expect(state.session?.phase).toBe("interacting");
+
+    state = reduce(state, {
+      type: "fail",
+      sessionId: 12,
+      expectedPhase: "interacting",
+      failure: {
+        code: "interactive-timeout",
+        message: "Timed out waiting for an interactive shared transition to settle",
+        sessionId: 12,
+      },
+    });
+
+    expect(state.session).toMatchObject({
+      phase: "restoring",
+      active: false,
+      outcome: "cancelled",
+      failure: { code: "interactive-timeout" },
+    });
+  });
+
   it("cancels an interactive close that fails before the user commits", () => {
     const opened = {
       ...session("open", true),

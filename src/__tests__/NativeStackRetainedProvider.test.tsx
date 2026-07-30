@@ -2131,6 +2131,107 @@ describe("retained interactive card lifecycle", () => {
     act(() => tree.unmount());
   });
 
+  it("force-cancels an interacting session whose gesture never settles", async () => {
+    const onFailure = jest.fn();
+    const listSceneOwner = {};
+    const listCardOwner = {};
+    const detailSceneOwner = {};
+    const detailCardOwner = {};
+
+    let tree: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider
+          interactiveTimeoutMs={100}
+          reducedMotion="never"
+          onFailure={onFailure}
+        >
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+    act(() => {
+      coordinator!.registerScene("list", listSceneOwner, listScene);
+      coordinator!.registerElement("list", "card", listCardOwner, listCard);
+    });
+    const { backdropId, cardId } = await completeCardOpen({
+      tree,
+      fromRoute: "list",
+      toRoute: "detail",
+      sourceCard: listCard,
+      destinationScene: detailScene,
+      destinationCard: detailCard,
+      destinationSceneOwner: detailSceneOwner,
+      destinationCardOwner: detailCardOwner,
+      action: jest.fn(),
+    });
+    const transitionIds = [backdropId, cardId] as const;
+
+    // A public interactive caller — not the package-owned pan — begins a
+    // close and then, unlike the pan's onFinalize, never calls
+    // settleInteractive (a torn-down handler, a bug in host code, ...).
+    // Fake timers must be active before the watchdog's setTimeout is
+    // scheduled (i.e. before entering "interacting"), or it schedules
+    // against the real clock and leaks past this test.
+    jest.useFakeTimers();
+    act(() => {
+      expect(
+        coordinator!.begin({
+          direction: "close",
+          interaction: "interactive",
+          fromRoute: "detail",
+          toRoute: "list",
+          elements: ["card"],
+          action: jest.fn(),
+        })
+      ).toBe(true);
+    });
+    expect(coordinator!.phase).toBe("interacting");
+
+    act(() => {
+      jest.advanceTimersByTime(99);
+    });
+    expect(coordinator!.phase).toBe("interacting");
+    expect(onFailure).not.toHaveBeenCalled();
+
+    act(() => {
+      jest.advanceTimersByTime(1);
+    });
+    expect(coordinator!.phase).toBe("restoring");
+    expect(coordinator!.failure?.code).toBe("interactive-timeout");
+    expect(onFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "interactive-timeout" })
+    );
+    jest.useRealTimers();
+
+    // The watchdog's failure still restores and clears normally, releasing
+    // the acceptance lock so the coordinator is not wedged.
+    for (const transitionId of transitionIds) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("idle");
+    act(() => {
+      expect(
+        coordinator!.begin({
+          direction: "open",
+          fromRoute: "detail",
+          toRoute: "list",
+          elements: ["card"],
+          action: jest.fn(),
+        })
+      ).toBe(true);
+    });
+    expect(coordinator!.phase).not.toBe("idle");
+
+    act(() => tree.unmount());
+  });
+
   it("stages the backdrop, cancels without navigation, then commits behind the overlay", async () => {
     const open = jest.fn();
     const close = jest.fn();

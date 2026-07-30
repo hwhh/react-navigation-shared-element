@@ -67,6 +67,7 @@ export type SharedTransitionFailureCode =
   | "source-timeout"
   | "destination-timeout"
   | "animation-timeout"
+  | "interactive-timeout"
   | "restoration-timeout"
   | "capture-failed"
   | "invalidated"

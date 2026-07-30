@@ -99,6 +99,16 @@ const DEFAULT_PHASE_TIMEOUT = 2_000;
 const DEFAULT_CLOSE_DESTINATION_GRACE = 180;
 const DEFAULT_RESTORATION_TIMEOUT = 750;
 const ANIMATION_DEADLINE_SLACK = 500;
+/**
+ * `interacting` is host-driven: a public `settleInteractive` caller (or a
+ * custom gesture built on `begin`/`canBeginInteractive`) owns ending it, and
+ * the package-owned pan's `onFinalize` always settles on its own (see the
+ * dismiss gesture below). Neither guarantees a call ever arrives — a host
+ * gesture handler can be torn down, throw, or simply never release. This
+ * budget is generous on purpose: it exists only to eventually unwedge a
+ * session nothing will ever settle, not to bound normal interaction time.
+ */
+const DEFAULT_INTERACTIVE_TIMEOUT = 30_000;
 const DEFAULT_OPEN_DURATION = 440;
 const DEFAULT_CLOSE_DURATION = 360;
 /** Travel before a touch is read as a grab rather than a tap. */
@@ -156,6 +166,13 @@ export type SharedTransitionProviderProps = React.PropsWithChildren<{
    */
   closeDestinationGraceMs?: number;
   restorationTimeoutMs?: number;
+  /**
+   * Watchdog for the `interacting` phase, which is otherwise host-driven
+   * (`settleInteractive`) and has no other deadline. Force-cancels a session
+   * whose gesture never settles. Defaults to 30s — generous by design, since
+   * it only guards against a host bug or crash, never normal interaction.
+   */
+  interactiveTimeoutMs?: number;
   /** One clock policy for every route and element. Defaults to `timing`. */
   motion?: SharedTransitionMotion;
   /** Stable color revealed outside the expanding surface. */
@@ -531,6 +548,7 @@ export function SharedTransitionProvider({
   dismissDragScaleFloor,
   closeDestinationGraceMs,
   restorationTimeoutMs,
+  interactiveTimeoutMs,
   motion = "timing",
   backgroundColor = "transparent",
   maxRetainedDepth,
@@ -2428,6 +2446,32 @@ export function SharedTransitionProvider({
     session?.motion,
     session?.phase,
   ]);
+
+  // `interacting` has no other deadline: it ends only when something calls
+  // `settleInteractive` (the package-owned pan's `onFinalize` always does
+  // this — see the dismiss gesture's onFinalize above — but a public caller
+  // driving its own gesture might never call it, e.g. a torn-down handler or
+  // a bug in host code). Without this watchdog that strands the coordinator
+  // `locked` forever. The budget is deliberately generous; it only exists to
+  // eventually recover from a session nothing will ever settle.
+  React.useEffect(() => {
+    if (!session || session.phase !== "interacting") return;
+    const { id: sessionId, phase } = session;
+    const timeout = setTimeout(() => {
+      dispatch({
+        type: "fail",
+        sessionId,
+        expectedPhase: phase,
+        failure: {
+          code: "interactive-timeout",
+          message:
+            "Timed out waiting for an interactive shared transition to settle",
+          sessionId,
+        },
+      });
+    }, positiveDeadline(interactiveTimeoutMs, DEFAULT_INTERACTIVE_TIMEOUT));
+    return () => clearTimeout(timeout);
+  }, [interactiveTimeoutMs, session?.id, session?.phase]);
 
   const acknowledgeIdleProgressReset = React.useCallback(
     (sessionId: number) => {
