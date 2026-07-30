@@ -146,6 +146,7 @@ jest.mock("react-native-gesture-handler", () => {
 
 jest.mock("@hwhh/react-native-shared-element/reanimated", () => ({
   ReanimatedSharedElementTransition: "SharedElementTransition",
+  SharedElementProgressHub: "SharedElementProgressHub",
 }));
 
 jest.mock("@hwhh/react-native-shared-element", () => ({

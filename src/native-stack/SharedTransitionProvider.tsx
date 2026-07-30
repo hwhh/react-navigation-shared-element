@@ -2,7 +2,10 @@ import {
   SharedElement as PrimitiveSharedElement,
   type SharedElementNode,
 } from "@hwhh/react-native-shared-element";
-import { ReanimatedSharedElementTransition } from "@hwhh/react-native-shared-element/reanimated";
+import {
+  ReanimatedSharedElementTransition,
+  SharedElementProgressHub,
+} from "@hwhh/react-native-shared-element/reanimated";
 import * as React from "react";
 import { AccessibilityInfo, StyleSheet, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
@@ -76,6 +79,7 @@ import {
   normalizeTransitionElements,
   sharedTransitionReducer,
   shouldDispatchNavigation,
+  type SessionElement,
   type SharedTransitionLifecycle,
   type SharedTransitionSession,
 } from "./stateMachine";
@@ -98,6 +102,21 @@ const ANIMATION_DEADLINE_SLACK = 500;
 const DEFAULT_OPEN_DURATION = 440;
 const DEFAULT_CLOSE_DURATION = 360;
 /** Travel before a touch is read as a grab rather than a tap. */
+/**
+ * Single-clock fan-out group per plane-set. The id must be STABLE for a
+ * mounted plane's whole lifetime (open -> retained -> close -> conversion):
+ * changing hubId remounts the native view, which would destroy its retained
+ * capture. The first element transitionId of the set is preserved by
+ * createReturnCapsule and the retained close, so it is exactly that stable
+ * identity. Backdrops run a different clock and stay on per-plane progress.
+ */
+function hubKeyForElements(
+  elements: readonly SessionElement[]
+): string | undefined {
+  const first = elements.find((element) => element.kind === "element");
+  return first ? `rnav-hub:${first.transitionId}` : undefined;
+}
+
 const GRAB_SLOP = 6;
 /**
  * How much more vertical than lateral a grab must be. Only the START of a drag
@@ -2604,6 +2623,7 @@ export function SharedTransitionProvider({
   // "background", so the closing route is named explicitly.
   const closingRoute =
     session?.direction === "close" ? session.fromRoute : null;
+  const sessionHubId = session ? hubKeyForElements(session.elements) : null;
   const context = React.useMemo<CoordinatorContextValue>(
     () => ({
       begin,
@@ -2682,18 +2702,28 @@ export function SharedTransitionProvider({
       ...capsules.flatMap((retained) => {
         const ownsPrearm =
           prearmSession != null && retained === prearmingCapsule.current;
+        const hubId = hubKeyForElements(retained.elements);
         return selectTransitionElementsForRender(
           ownsPrearm ? prearmSession : null,
           retained.elements
         ).map((element) => ({
           element,
           ownership: ownsPrearm ? ("prearm" as const) : ("dormant" as const),
+          hubId,
         }));
       }),
-      ...selectTransitionElementsForRender(session, []).map((element) => ({
-        element,
-        ownership: "session" as const,
-      })),
+      ...(session
+        ? (() => {
+            const hubId = hubKeyForElements(session.elements);
+            return selectTransitionElementsForRender(session, []).map(
+              (element) => ({
+                element,
+                ownership: "session" as const,
+                hubId,
+              })
+            );
+          })()
+        : []),
     ],
     [capsules, prearmSession, session]
   );
@@ -2725,6 +2755,7 @@ export function SharedTransitionProvider({
   const renderTransitionPlane = ({
     element,
     ownership,
+    hubId,
   }: (typeof renderedElements)[number]) => {
     const sessionOwned = ownership === "session";
     // The closing scene itself travels as the card. The source screen below
@@ -2767,6 +2798,7 @@ export function SharedTransitionProvider({
             : progress
         }
         transitionId={element.transitionId}
+        hubId={element.kind === "element" ? hubId : undefined}
         active={
           captureSession != null &&
           isTransitionElementCaptureActive(captureSession, element)
@@ -2867,6 +2899,25 @@ export function SharedTransitionProvider({
               </PrimitiveSharedElement>
               {renderedElements.length > 0 ? (
                 <TransitionOverlay blocking={blocking}>
+                  {session != null && sessionHubId != null ? (
+                    // One Fabric commit per frame fans progress out natively
+                    // to every element plane of the active session. Keyed by
+                    // session so direction changes remount the HUB (cheap)
+                    // while the planes' hubId — their retained identity —
+                    // never changes. The backdrop runs its own clock and
+                    // stays on per-plane progress.
+                    <SharedElementProgressHub
+                      key={`${sessionHubId}:${session.id}:${session.direction}`}
+                      hubId={sessionHubId}
+                      progress={
+                        session.direction === "close"
+                          ? sceneTravelTarget.value.ready === 1
+                            ? reverseTravelPlaneProgress
+                            : reverseCardProgress
+                          : progress
+                      }
+                    />
+                  ) : null}
                   {backdropPlanes.map(renderTransitionPlane)}
                   {cardPlanes.length > 0 ? (
                     <DraggableTransitionPlanes
