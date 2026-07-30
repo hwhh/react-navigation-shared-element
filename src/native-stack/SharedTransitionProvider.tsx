@@ -716,6 +716,18 @@ export function SharedTransitionProvider({
    * already holding activates the moment readiness lands rather than dying.
    */
   const gestureAvailable = useSharedValue(0);
+  /**
+   * Whether anything in the coordinator could still turn `gestureAvailable`
+   * from 2 into 1 (a session, a prearm, or the accept lock in flight). If a
+   * touch is already down when availability REGRESSES 1 -> 2 (the request
+   * that was ready stops being ready before the touch grabbed it), a clearly
+   * downward drag would otherwise match neither the grab branch (2 is not 1)
+   * nor the release branch (downward is not a release direction) and sit
+   * pending for the rest of the touch, swallowing it from the scroll view
+   * underneath with nothing ever arriving to resolve it. This distinguishes
+   * that dead end from ordinary settling, where staying pending is correct.
+   */
+  const gestureSettling = useSharedValue(0);
   const gestureCaptureReady = useSharedValue(0);
   /** 0 = downward intent only (default), 1 = lateral intent may grab too. */
   const gestureActivationAxis = useSharedValue(0);
@@ -2045,6 +2057,10 @@ export function SharedTransitionProvider({
       ? 2
       : 0;
     gestureAvailable.value = nextAvailable;
+    // A session, a prearm, or the accept lock in flight is the only thing
+    // that can still turn a `2` into a `1` — see gestureSettling's doc.
+    gestureSettling.value =
+      session != null || prearmSession != null || locked.current ? 1 : 0;
     gestureCaptureReady.value = dismissGesturePrearmed ? 1 : 0;
     gestureActivationAxis.value =
       dismissRegistration?.value.activationAxis === "any" ? 1 : 0;
@@ -2064,6 +2080,8 @@ export function SharedTransitionProvider({
     gestureDistance,
     gestureSettleDuration,
     gestureSettleReduceMotion,
+    gestureSettling,
+    prearmSession,
     reducedMotion,
     session,
     validDismissDistance,
@@ -2186,7 +2204,20 @@ export function SharedTransitionProvider({
             Math.hypot(deltaX, deltaY) > LATERAL_RELEASE_SLOP &&
             (deltaY < 0 ||
               (Math.abs(deltaX) > Math.abs(deltaY) &&
-                gestureActivationAxis.value !== 1))
+                gestureActivationAxis.value !== 1) ||
+              // gestureAvailable regressed 1 -> 2 (or never got past 2) with
+              // nothing left in the coordinator that could ever finish
+              // settling it: a downward drag here would otherwise match
+              // neither this release branch (downward isn't a release
+              // direction) nor the grab branch (2 isn't 1), and sit pending
+              // for the rest of the touch — swallowing it from the scroll
+              // view underneath forever. Only release on CLEAR downward
+              // intent, the same bar the grab branch itself uses, so a
+              // still-ambiguous first sample gets another chance next move.
+              (gestureAvailable.value === 2 &&
+                gestureSettling.value === 0 &&
+                deltaY > GRAB_SLOP &&
+                Math.abs(deltaY) > Math.abs(deltaX) * GRAB_DOWNWARD_BIAS))
           ) {
             // Release the touch for scrolling or a horizontal swipe. Judged by
             // direction, not an absolute lateral budget: a thumb arcs, and 12px
@@ -2335,6 +2366,7 @@ export function SharedTransitionProvider({
       gestureSettleDuration,
       gestureSettleReduceMotion,
       gestureSettled,
+      gestureSettling,
       gestureStartX,
       gestureStartY,
       gestureTranslationX,

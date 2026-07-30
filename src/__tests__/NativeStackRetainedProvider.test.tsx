@@ -3549,3 +3549,60 @@ describe("scene travel target invalidation", () => {
     act(() => tree.unmount());
   });
 });
+
+describe("gestureAvailable 2-with-nothing-settling regression", () => {
+  it("releases a clearly-downward drag instead of leaving the touch pending forever", async () => {
+    // A registration with no matching return capsule, and nothing (no
+    // session, no prearm, no accept lock) that could ever produce one, is
+    // the same worklet state a live 1 -> 2 regression settles into once
+    // whatever was going to arrive has given up: gestureAvailable stuck at
+    // 2, gestureSettling at 0. Before the fix, a clearly-downward drag here
+    // matched neither the grab branch (2 !== 1) nor the release branch
+    // (downward isn't a release direction) and sat pending for the rest of
+    // the touch, swallowing it from the scroll view underneath forever.
+    const dismissOwner = {};
+    const closeRequest = {
+      direction: "close" as const,
+      interaction: "interactive" as const,
+      fromRoute: "detail",
+      toRoute: "list",
+      elements: ["card"],
+      action: jest.fn(),
+    };
+
+    let tree: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider reducedMotion="never">
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+    act(() => {
+      coordinator!.registerDismissGesture(dismissOwner, {
+        request: closeRequest,
+        distance: 800,
+      });
+    });
+    // No open ever ran, so there is no return capsule for this request:
+    // registered but nothing will ever make it ready.
+    expect(coordinator!.canBeginInteractive(closeRequest)).toBe(false);
+
+    const activate = jest.fn();
+    const fail = jest.fn();
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 420 }] },
+        { activate, fail }
+      );
+    });
+    expect(activate).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+
+    act(() => tree.unmount());
+  });
+});
