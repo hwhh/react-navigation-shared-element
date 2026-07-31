@@ -127,6 +127,9 @@ function hubKeyForElements(
   return first ? `rnav-hub:${first.transitionId}` : undefined;
 }
 
+/** Fraction of an opening flight over which the source residual is retired. */
+const BACKDROP_LEAD = 0.45;
+
 const GRAB_SLOP = 6;
 /**
  * How much more vertical than lateral a grab must be. Only the START of a drag
@@ -750,6 +753,18 @@ export function SharedTransitionProvider({
   const reverseProgress = useDerivedValue(() => {
     "worklet";
     return 1 - progress.value;
+  });
+  /**
+   * The backdrop's clock, run ahead of the flight so the source residual is
+   * retired early instead of blending across the whole transition. A linear
+   * backdrop leaves both screens near 50% for the middle of the flight, and
+   * two full layouts superimposed reads as ghosting — most visibly as the
+   * source's and destination's card shadows pulsing through each other.
+   */
+  const backdropLeadProgress = useDerivedValue(() => {
+    "worklet";
+    const p = progress.value;
+    return p <= 0 ? 0 : p >= BACKDROP_LEAD ? 1 : p / BACKDROP_LEAD;
   });
   /**
    * The flight clock for the card planes, as opposed to the scene backdrop.
@@ -2908,6 +2923,8 @@ export function SharedTransitionProvider({
             ? dormantProgress
             : session?.direction === "close"
             ? closeProgress
+            : element.kind === "backdrop"
+            ? backdropLeadProgress
             : progress
         }
         transitionId={element.transitionId}

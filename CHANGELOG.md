@@ -7,6 +7,15 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 
 ## [Unreleased]
 
+### Changed
+
+- The scene backdrop now retires the source residual over the first 45% of an
+  opening flight rather than blending it linearly across the whole thing. A
+  linear cross-fade leaves both screens near half opacity through the middle
+  of the transition, and two complete layouts superimposed reads as ghosting
+  — most visibly as the source's and destination's card shadows pulsing
+  through each other.
+
 ### Fixed
 
 - A settled screen no longer flashes its source card. The idle clock park
