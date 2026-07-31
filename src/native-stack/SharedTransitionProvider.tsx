@@ -692,6 +692,15 @@ export function SharedTransitionProvider({
    * and snap dormant planes back to their START rasters.
    */
   const parkedProgress = useSharedValue(1);
+  /**
+   * Terminal clocks for a session whose motion is over. Once the flight has
+   * landed, planes must be pinned to the endpoint they came to rest on
+   * instead of tracking the live clock — that clock gets parked at 0 for the
+   * next session, and 0 means "render START" to every plane still joined,
+   * which painted the SOURCE capture over a settled screen for a frame.
+   */
+  const settledOpenProgress = useSharedValue(1);
+  const settledCloseProgress = useSharedValue(0);
   const surfaceStartRects = React.useRef(
     new Map<
       number,
@@ -2723,6 +2732,11 @@ export function SharedTransitionProvider({
   const closingRoute =
     session?.direction === "close" ? session.fromRoute : null;
   const sessionHubId = session ? hubKeyForElements(session.elements) : null;
+  /**
+   * Teardown: the session is finished and its idle clock park is scheduled
+   * from exactly this phase, so planes must already be off the live clock.
+   */
+  const sessionMotionOver = session?.phase === "complete";
   const context = React.useMemo<CoordinatorContextValue>(
     () => ({
       begin,
@@ -3038,13 +3052,17 @@ export function SharedTransitionProvider({
                         key={hubId}
                         hubId={hubId}
                         progress={
-                          session != null && hubId === sessionHubId
+                          session == null || hubId !== sessionHubId
+                            ? parkedProgress
+                            : sessionMotionOver
                             ? session.direction === "close"
-                              ? sceneTravelTarget.value.ready === 1
-                                ? reverseTravelPlaneProgress
-                                : reverseCardProgress
-                              : progress
-                            : parkedProgress
+                              ? settledCloseProgress
+                              : settledOpenProgress
+                            : session.direction === "close"
+                            ? sceneTravelTarget.value.ready === 1
+                              ? reverseTravelPlaneProgress
+                              : reverseCardProgress
+                            : progress
                         }
                       />
                     ))

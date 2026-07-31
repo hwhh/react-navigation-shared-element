@@ -5,6 +5,19 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 `4.0.0-rc.1` section are inherited from upstream
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element).
 
+## [Unreleased]
+
+### Fixed
+
+- A settled screen no longer flashes its source card. The idle clock park
+  writes 0 to the shared progress value, and 0 means "render START" to every
+  plane still joined to that clock — so when a retained plane reactivated for
+  an idle capture refresh it painted the SOURCE capture (the list row) over
+  the destination for a frame. Planes now leave the live clock as soon as the
+  session reaches `complete`, pinned to the endpoint the flight came to rest
+  on (1 for an open, 0 for a close), which is also the phase the park is
+  scheduled from.
+
 ## [4.0.0-rc.15] - 2026-07-31
 
 ### Changed
