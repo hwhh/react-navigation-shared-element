@@ -7,6 +7,19 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 
 ## [Unreleased]
 
+### Fixed
+
+- A settled screen's shadows no longer pulse. A plane that is only re-parking
+  a retained capture was still painting: its geometry and content match the
+  live view exactly, so the clone itself is invisible — but its shadow is
+  synthesized on top of the real one and the two composite to roughly double
+  the darkness for the length of every idle refresh. With image decodes
+  driving several refreshes per visit, the card's shadow visibly went darker
+  and lighter a few times after the screen had landed. Parked planes now
+  paint nothing; nothing conceals the live view during a refresh, so there is
+  nothing for them to stand in for. Measured on a settled hero card: shadow
+  depth swing 13.6 levels -> 0.3.
+
 ### Changed
 
 - The scene backdrop now retires the source residual over the first 45% of an

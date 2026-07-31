@@ -2953,6 +2953,13 @@ export function SharedTransitionProvider({
         // motion. Ordinary shared endpoints still conceal START.
         concealStart={element.kind !== "backdrop"}
         concealEnd={element.kind !== "backdrop"}
+        // A plane that is only re-parking a retained capture must not paint.
+        // Its geometry and content match the live view exactly, so the clone
+        // is invisible — EXCEPT for its shadow, which is synthesized on top
+        // of the real one and composites to roughly double the darkness for
+        // the length of every idle refresh. Nothing conceals the live view
+        // during a refresh, so hiding the plane costs nothing.
+        style={prearmOwned ? styles.hidden : undefined}
         start={element.start}
         end={element.end ?? undefined}
         animation={
@@ -3110,4 +3117,6 @@ export const Provider = SharedTransitionProvider;
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   overlay: { position: "absolute", inset: 0 },
+  /** Keeps a plane's capture lifecycle alive while painting nothing. */
+  hidden: { opacity: 0 },
 });
