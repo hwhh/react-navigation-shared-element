@@ -5,6 +5,14 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 `4.0.0-rc.1` section are inherited from upstream
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element).
 
+## [4.0.0-rc.15] - 2026-07-31
+
+### Changed
+
+- Requires core `0.9.0-rc0-fabric.11`, which stops idle capture refreshes from
+  concealing live endpoints (see its changelog: overlapping app UI was being
+  covered by overlay clones for ~300ms per refresh).
+
 ## [4.0.0-rc.14] - 2026-07-31
 
 ### Fixed
