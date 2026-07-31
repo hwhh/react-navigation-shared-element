@@ -5,9 +5,146 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 `4.0.0-rc.1` section are inherited from upstream
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element).
 
-## [Unreleased]
+## [4.0.0-rc.16] - 2026-07-31
 
 ### Fixed
+
+- A settled screen's shadows no longer pulse. A plane that is only re-parking
+  a retained capture was still painting: its geometry and content match the
+  live view exactly, so the clone itself is invisible — but its shadow is
+  synthesized on top of the real one and the two composite to roughly double
+  the darkness for the length of every idle refresh. With image decodes
+  driving several refreshes per visit, the card's shadow visibly went darker
+  and lighter a few times after the screen had landed. Parked planes now
+  paint nothing; nothing conceals the live view during a refresh, so there is
+  nothing for them to stand in for. Measured on a settled hero card: shadow
+  depth swing 13.6 levels -> 0.3.
+
+### Changed
+
+- The scene backdrop now retires the source residual over the first 45% of an
+  opening flight rather than blending it linearly across the whole thing. A
+  linear cross-fade leaves both screens near half opacity through the middle
+  of the transition, and two complete layouts superimposed reads as ghosting
+  — most visibly as the source's and destination's card shadows pulsing
+  through each other.
+
+### Fixed
+
+- A settled screen no longer flashes its source card. The idle clock park
+  writes 0 to the shared progress value, and 0 means "render START" to every
+  plane still joined to that clock — so when a retained plane reactivated for
+  an idle capture refresh it painted the SOURCE capture (the list row) over
+  the destination for a frame. Planes now leave the live clock as soon as the
+  session reaches `complete`, pinned to the endpoint the flight came to rest
+  on (1 for an open, 0 for a close), which is also the phase the park is
+  scheduled from.
+
+## [4.0.0-rc.15] - 2026-07-31
+
+### Changed
+
+- Requires core `0.9.0-rc0-fabric.11`, which stops idle capture refreshes from
+  concealing live endpoints (see its changelog: overlapping app UI was being
+  covered by overlay clones for ~300ms per refresh).
+
+## [4.0.0-rc.14] - 2026-07-31
+
+### Fixed
+
+- The `interacting` phase gains a watchdog (`interactiveTimeoutMs`, default
+  30s): a public interactive caller that never settles can no longer wedge the
+  coordinator permanently.
+- `sceneTravelTarget` invalidates on provider-root size changes (rotation /
+  resize) after capture — the close falls back to the classic dissolve instead
+  of flying to a stale rect; the ready-fallback worklets now restore the full
+  identity key set.
+- A downward drag started while availability reads "settling" with nothing
+  actually settling is released to the scroll view instead of being swallowed
+  for the rest of the touch.
+- Package-boundary gate derives expected versions from the manifest; scene
+  travel, the progress hub, and activationAxis gain dedicated unit coverage
+  (201 tests).
+
+## [4.0.0-rc.13] - 2026-07-30
+
+### Added
+
+- The provider adopts the primitive's single-clock progress hub on iOS: one
+  Fabric commit per frame fans progress out natively to every element plane
+  of the active session, with per-plane progress as the automatic fallback
+  on Android and pre-hub binaries. A hub lives as long as its retained
+  plane-set and holds a parked clock while no session owns the set, so the
+  idle progress reset can never snap dormant planes back to their START
+  rasters.
+
+- **Opens are interruptible at motion-complete.** Dismiss availability used to
+  land only after the completed open's full teardown — restoration, the idle
+  progress-reset acknowledgement, two idle boundaries and an invisible prearm
+  cycle (~1.3–2.8 s after tap). At motion-complete the open session already
+  *is* a return capsule (immutable STARTs, concrete ready END identities), so
+  a close arriving in that settle window now converts the open in place: a new
+  `interrupt-open` state transition atomically replaces the finished open with
+  a retained close built from the open's own elements — same native hosts,
+  same transition ids, reactivated through the standard dormant/rearm
+  sequence. Availability publishes at the first commit after the last motion
+  frame, so a touch the tri-state pan kept PENDING through the flight activates
+  there with its accumulated travel and the live scene follows the finger while
+  the END pixels rearm. Programmatic closes (back button, `begin`) in the
+  settle window convert and fly the same way; a cancelled interrupted close
+  re-retains the capsule with its freshly rearmed capture, so the next drag is
+  finger-synchronous. Public interactive callers and reduced motion keep their
+  strict paths. Full design — including the mid-`animating` "reverse-open"
+  follow-up and why the retained-close route cannot run mid-flight — in
+  `docs/INTERRUPTIBLE.md`.
+
+### Changed
+
+- **One whole-window raster per open, not two.** The second root capture (the
+  immutable destination residual, taken after destination leases were ready)
+  is retired from the open's pre-motion critical path. The backdrop is now
+  one-sided for its whole life: captured once as the source residual and drawn
+  `fade-out` — at progress p it fades at opacity 1−p over the live destination
+  beneath, which carries pixel-identical content with the same shared-element
+  holes, so the reveal is exact. The scene-travel close already drew only the
+  source residual, and the fallback dissolve close now fades it over the
+  *live* detail (strictly fresher than the retired raster). Prearm/rearm no
+  longer refresh a backdrop END. `capturing-backdrop` therefore appears once
+  per open in `onTiming` phase dwell. Trade-off: a destination mutation racing
+  the flight becomes visible behind the flying card instead of after it;
+  publication-gated apps are unaffected.
+
+### Added
+
+- **The whole screen now travels as the card on close.** A closing scene
+  becomes a shrinking rounded WINDOW that morphs from fullscreen onto the
+  measured source-card rect (the reference card-close), its content easing to
+  the card's width scale with progressively clipped overflow — so transaction
+  rows and every other non-shared pixel ride the card instead of dissolving
+  in place. Works for button closes, drag commits (composed pointwise with
+  the drag transform on one clock), and cancels; the close backdrop plane
+  stays mounted for its capture lifecycle but paints nothing. Falls back to
+  the classic dissolve when no source rect was measured, and reduced motion
+  is unaffected.
+
+- `activationAxis` on dismiss options (`"down"` default, `"any"`): on `"any"`,
+  a lateral first movement grabs the card exactly like a downward one — the
+  photo-viewer feel — and lateral travel/velocity counts toward the dismiss
+  commit (judged on total travel, so a diagonal or sideways fling dismisses).
+  Upward intent always stays with the scroll view. The default is unchanged so
+  screens with horizontal pagers keep their touches.
+
+### Fixed
+
+- **An eager drag right after arriving no longer dies.** Dismiss availability
+  lands only when the opening flight retains its return point — roughly a
+  second after the screen settles — and a touch inside that window was failed
+  terminally. A registered-but-settling screen now keeps the touch PENDING
+  instead: if readiness lands while the finger is still down (it routinely
+  does), the drag activates mid-touch with its accumulated travel, so holding
+  the card through the settle "catches" it instead of doing nothing. A screen
+  with no dismiss registration at all still fails the touch immediately, so
+  scrolling pays nothing new.
 
 - **A held card now actually moves.** The drag transform was applied only to the
   overlay's raster planes, but a close conceals just the DECLARED endpoints — so
@@ -103,6 +240,21 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
   indistinguishable: both present as dead time followed by the screen simply
   being there, and they have unrelated fixes. Measure before attributing a slow
   transition to the clock.
+
+## [4.0.0-rc.12] - 2026-07-29
+
+Published on core `fabric.8`. **History correction:** rc.11 and rc.12 were
+published without their own changelog entries; the work landed across both
+was later squashed into the [4.0.0-rc.13](#4000-rc13---2026-07-30) entry
+above instead of being split out retroactively. This stub exists so the
+version history does not silently skip a version that was actually
+published. See rc.13 for the changes.
+
+## [4.0.0-rc.11] - 2026-07-28
+
+Published on core `fabric.8`. See the history-correction note on
+[4.0.0-rc.12](#4000-rc12---2026-07-29) above — its changes are also
+documented under rc.13.
 
 ## [4.0.0-rc.10] - 2026-07-25
 

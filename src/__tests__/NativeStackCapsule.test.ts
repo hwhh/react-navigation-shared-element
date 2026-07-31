@@ -1,5 +1,6 @@
 import {
   consumeReturnCapsule,
+  createInterruptedReturnCapsule,
   createRetainedCloseSession,
   createReturnCapsule,
   findReturnCapsule,
@@ -62,15 +63,12 @@ function completedOpenSession() {
     phase: "complete" as const,
     navigation: "action" as const,
     active: false,
+    // The backdrop lives and dies one-sided: its single source-residual
+    // capture becomes ready without ever pairing a destination END.
     elements: session.elements.map((element) => ({
       ...element,
-      config:
-        element.kind === "backdrop"
-          ? { ...element.config, animation: "fade" as const }
-          : element.config,
-      end: element.kind === "backdrop" ? element.start : element.end,
       startReady: true,
-      endReady: true,
+      endReady: element.end != null,
       ready: true,
       restored: true,
     })),
@@ -106,12 +104,12 @@ describe("retained native-stack return capsule", () => {
     expect(capsule.elements[1].start).toBe(open.elements[1].start);
     expect(capsule.elements[1].end).toBe(open.elements[1].end);
     expect(capsule.elements[0]).toMatchObject({
-      config: { animation: "fade" },
+      config: { animation: "fade-out" },
       startReady: true,
-      endReady: true,
+      endReady: false,
       ready: true,
     });
-    expect(capsule.elements[0].end).toBe(capsule.elements[0].start);
+    expect(capsule.elements[0].end).toBeNull();
   });
 
   it("matches only the exact reversed semantic contract", () => {
@@ -279,10 +277,93 @@ describe("retained native-stack return capsule", () => {
     ]);
     expect(close.elements.every((element) => !element.ready)).toBe(true);
     expect(close.elements[0].start).toBe(capsule.elements[0].start);
-    expect(close.elements[0].end).toBe(capsule.elements[0].end);
-    expect(close.elements[0].end).toBe(close.elements[0].start);
+    // The backdrop is one-sided for life: a retained close draws only its
+    // START (source-residual) raster as fade-out, so there is no END.
+    expect(close.elements[0].end).toBeNull();
     expect(close.elements[1].start).toBe(capsule.elements[1].start);
     expect(close.elements[1].end).toBe(capsule.elements[1].end);
+  });
+
+  it("hands a settling open's planes to an interrupted close without re-capture", () => {
+    // Motion is over but the session has not cleared: `restoring` (restore
+    // pulses in flight) and `complete` (about to clear) are both valid
+    // hand-off points. The elements are consumed as-is — same transition ids,
+    // same endpoints — with only the restored flags cleared for the close.
+    for (const phase of ["restoring", "complete"] as const) {
+      const open = {
+        ...completedOpenSession(),
+        phase,
+        elements: completedOpenSession().elements.map((element, index) => ({
+          ...element,
+          restored: index === 0,
+        })),
+      };
+      const capsule = createInterruptedReturnCapsule(open);
+
+      expect(capsule).toMatchObject({
+        fromRoute: "expenses",
+        toRoute: "expense:1",
+        // Opening MOVE lanes may capture only START pixels, so the converted
+        // close must rearm on demand exactly like an unparked capsule.
+        captureReady: false,
+      });
+      expect(capsule.elements.map((element) => element.transitionId)).toEqual([
+        200, 201, 202,
+      ]);
+      expect(capsule.elements[1].start).toBe(open.elements[1].start);
+      expect(capsule.elements[1].end).toBe(open.elements[1].end);
+      expect(capsule.elements.every((element) => !element.restored)).toBe(
+        true
+      );
+
+      const close = createRetainedCloseSession({
+        id: 12,
+        capsule,
+        duration: 360,
+        motion: "timing",
+        interaction: "interactive",
+      });
+      expect(close).toMatchObject({
+        direction: "close",
+        fromRoute: "expense:1",
+        toRoute: "expenses",
+        retained: true,
+        prearmed: false,
+        phase: "rearming",
+      });
+    }
+  });
+
+  it("refuses to interrupt an open that is not cleanly finished", () => {
+    const open = completedOpenSession();
+    const backdropless = {
+      ...open,
+      elements: open.elements.filter((element) => element.kind !== "backdrop"),
+    };
+
+    for (const broken of [
+      { ...open, phase: "animating" as const },
+      { ...open, phase: "ready" as const },
+      {
+        ...open,
+        failure: {
+          code: "animation-timeout" as const,
+          message: "timed out",
+        },
+      },
+      { ...open, outcome: "cancelled" as const },
+      { ...open, navigation: "pending" as const },
+      { ...open, direction: "close" as const },
+      { ...open, retained: true },
+      // Without a backdrop the entering scene's opacity follows the shared
+      // clock directly, so parking it for the conversion would blank the
+      // live destination; backdropless providers keep the deferred close.
+      backdropless,
+    ]) {
+      expect(() => createInterruptedReturnCapsule(broken)).toThrow(
+        "Only a cleanly finished opening can hand its planes to a close"
+      );
+    }
   });
 
   it("starts immediately only after END pixels were explicitly parked", () => {

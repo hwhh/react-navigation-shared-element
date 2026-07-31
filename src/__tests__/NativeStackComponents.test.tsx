@@ -6,6 +6,7 @@ import {
   CoordinatorContext,
   CoordinatorRegistrationContext,
   type CoordinatorContextValue,
+  type SceneTravelTarget,
 } from "../native-stack/context";
 import { SharedElementRegistry } from "../native-stack/registry";
 import type { ExactSharedElementNode } from "../native-stack/types";
@@ -383,8 +384,311 @@ describe("held card drag on the live scene", () => {
     ]);
   });
 
-  it("leaves every other scene untransformed", () => {
-    expect(sceneTransform("some-other-route")).toBeUndefined();
-    expect(sceneTransform(null)).toBeUndefined();
+  it("pins every other scene to an explicit identity transform", () => {
+    // Reanimated keeps previously-applied style keys when a later worklet run
+    // stops returning them. A scene that is not the held card must therefore
+    // return a FULL identity style set — not omit the keys — or a scene that
+    // was ever dragged/traveled stays shrunk and invisible when its role ends
+    // (the blank-screen bug).
+    const identity = [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }];
+    expect(sceneTransform("some-other-route")).toEqual(identity);
+    expect(sceneTransform(null)).toEqual(identity);
+  });
+});
+
+describe("scene travel worklet math", () => {
+  const readyTarget: SceneTravelTarget = {
+    x: 20,
+    y: 30,
+    width: 100,
+    height: 140,
+    radius: 8,
+    ready: 1,
+  };
+  const notReadyTarget: SceneTravelTarget = {
+    x: 0,
+    y: 0,
+    width: 0,
+    height: 0,
+    radius: 0,
+    ready: 0,
+  };
+
+  function travelCoordinator({
+    target = readyTarget,
+    cardProgressValue,
+    dragHoldValue = 0,
+    sceneWidthValue = 400,
+    sceneHeightValue = 800,
+    drag = { x: 0, y: 0, scale: 1 },
+  }: {
+    target?: SceneTravelTarget;
+    cardProgressValue: number;
+    dragHoldValue?: number;
+    sceneWidthValue?: number;
+    sceneHeightValue?: number;
+    drag?: { x: number; y: number; scale: number };
+  }) {
+    const registry = new SharedElementRegistry();
+    return {
+      begin: () => false,
+      canBeginInteractive: () => false,
+      settleInteractive: () => false,
+      deferUntilIdle: () => () => undefined,
+      invalidateReturnCapsule: () => undefined,
+      registerDismissGesture: () => undefined,
+      registerScene: (
+        ...args: Parameters<SharedElementRegistry["registerScene"]>
+      ) => registry.registerScene(...args),
+      registerElement: (
+        ...args: Parameters<SharedElementRegistry["registerElement"]>
+      ) => registry.registerElement(...args),
+      progress: { value: 0 },
+      gestureProgress: { value: 0 },
+      gestureTranslationY: { value: 0 },
+      interactiveReady: { value: 0 },
+      dragX: { value: drag.x },
+      dragY: { value: drag.y },
+      dragScale: { value: drag.scale },
+      dragHold: { value: dragHoldValue },
+      cardProgress: { value: cardProgressValue },
+      sceneTravelTarget: { value: target },
+      sceneWidth: { value: sceneWidthValue },
+      sceneHeight: { value: sceneHeightValue },
+      closingRoute: "detail",
+      draggableRoute: null,
+      sceneRole: () => null,
+      phase: "idle",
+      direction: null,
+      failure: null,
+    } as unknown as CoordinatorContextValue;
+  }
+
+  // The style ARRAY also carries static entries (styles.fill's flex,
+  // styles.clip's overflow) and, for dragStyle, motionStyle's role-driven
+  // opacity -- none of which the worklet under test returns. Every branch of
+  // dragStyle/contentTravelStyle always includes a `transform` array (unlike
+  // motionStyle, which never does), so that key uniquely picks out the
+  // worklet's own returned object regardless of where it sits in the array.
+  function pickWorkletStyle(view: { props: { style: unknown } }) {
+    const styles = (
+      Array.isArray(view.props.style) ? view.props.style : [view.props.style]
+    ).filter(Boolean) as Record<string, unknown>[];
+    return styles.find((entry) => Array.isArray(entry.transform)) as Record<
+      string,
+      unknown
+    >;
+  }
+
+  /** [dragStyle (the window/held-card layer), contentTravelStyle]. */
+  function renderTravel(coordinator: CoordinatorContextValue) {
+    let tree!: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <CoordinatorContext.Provider value={coordinator}>
+          <CoordinatorRegistrationContext.Provider value={coordinator}>
+            <Scene routeKey="detail">
+              <></>
+            </Scene>
+          </CoordinatorRegistrationContext.Provider>
+        </CoordinatorContext.Provider>
+      );
+    });
+    const views = tree.root.findAllByType("AnimatedView" as never);
+    const result = [
+      pickWorkletStyle(views[0]),
+      pickWorkletStyle(views[1]),
+    ] as const;
+    act(() => tree.unmount());
+    return result;
+  }
+
+  it("interpolates the window rect, fade and content scale across q", () => {
+    for (const [q, expected] of [
+      [
+        0,
+        {
+          width: 400,
+          height: 800,
+          borderRadius: 0,
+          opacity: 1,
+          translateX: 0,
+          translateY: 0,
+          contentScale: 1,
+          contentTranslateX: 0,
+          contentTranslateY: 0,
+        },
+      ],
+      [
+        0.5,
+        {
+          width: 250,
+          height: 470,
+          borderRadius: 4,
+          opacity: 1,
+          translateX: 10,
+          translateY: 15,
+          contentScale: 0.625,
+          contentTranslateX: -75,
+          contentTranslateY: -150,
+        },
+      ],
+      [
+        1,
+        {
+          width: 100,
+          height: 140,
+          borderRadius: 8,
+          opacity: 0,
+          translateX: 20,
+          translateY: 30,
+          contentScale: 0.25,
+          contentTranslateX: -150,
+          contentTranslateY: -300,
+        },
+      ],
+    ] as const) {
+      const [dragStyle, contentStyle] = renderTravel(
+        travelCoordinator({ cardProgressValue: q })
+      );
+      expect(dragStyle.width).toBeCloseTo(expected.width);
+      expect(dragStyle.height).toBeCloseTo(expected.height);
+      expect(dragStyle.borderRadius).toBeCloseTo(expected.borderRadius);
+      expect(dragStyle.opacity).toBeCloseTo(expected.opacity);
+      expect(dragStyle.transform).toEqual([
+        { translateX: expected.translateX },
+        { translateY: expected.translateY },
+        { scale: 1 },
+      ]);
+      // The content's own `width` style is always the raw scene width --
+      // only its translateX/scale track the shrinking window.
+      expect(contentStyle.width).toBe(400);
+      expect(contentStyle.transform).toEqual([
+        expect.objectContaining({
+          translateX: expect.closeTo(expected.contentTranslateX, 5),
+        }),
+        expect.objectContaining({
+          translateY: expect.closeTo(expected.contentTranslateY, 5),
+        }),
+        expect.objectContaining({
+          scale: expect.closeTo(expected.contentScale, 5),
+        }),
+      ]);
+    }
+  });
+
+  it("fades past FADE_START (0.75) only, and takes the sharper of q/dragHold for radius", () => {
+    const [belowFade] = renderTravel(
+      travelCoordinator({ cardProgressValue: 0.75 })
+    );
+    expect(belowFade.opacity).toBe(1);
+    const [pastFade] = renderTravel(
+      travelCoordinator({ cardProgressValue: 0.9 })
+    );
+    expect(pastFade.opacity).toBeCloseTo(0.4);
+    // A finger still holding the card (dragHold 1) keeps the corner rounded
+    // even at q=0: the shrink is driven by whichever clock is further along.
+    const [held] = renderTravel(
+      travelCoordinator({ cardProgressValue: 0, dragHoldValue: 1 })
+    );
+    expect(held.borderRadius).toBeCloseTo(readyTarget.radius);
+  });
+
+  it("falls back to the plain drag transform, with every windowed key explicitly reset, when the target is not ready", () => {
+    const [ready] = renderTravel(
+      travelCoordinator({ cardProgressValue: 0.5, target: readyTarget })
+    );
+    const [notReady] = renderTravel(
+      travelCoordinator({
+        cardProgressValue: 0.5,
+        target: notReadyTarget,
+        drag: { x: -12, y: 34, scale: 0.8 },
+      })
+    );
+    // Same key set as the windowed branch -- Reanimated keeps stale keys a
+    // later run does not return, so a target that stops being ready
+    // mid-flight (a rotation invalidating it) must reset every one of them,
+    // not just omit them.
+    expect(Object.keys(notReady).sort()).toEqual(Object.keys(ready).sort());
+    expect(notReady).toMatchObject({
+      position: "relative",
+      width: "100%",
+      height: "100%",
+      borderRadius: 0,
+      opacity: 1,
+      transform: [
+        { translateX: -12 },
+        { translateY: 34 },
+        { scale: 0.8 },
+      ],
+    });
+  });
+
+  it("resets contentTravelStyle to the identity key set when the target is not ready", () => {
+    const [, ready] = renderTravel(
+      travelCoordinator({ cardProgressValue: 0.5, target: readyTarget })
+    );
+    const [, notReady] = renderTravel(
+      travelCoordinator({ cardProgressValue: 0.5, target: notReadyTarget })
+    );
+    expect(Object.keys(notReady).sort()).toEqual(Object.keys(ready).sort());
+    expect(notReady).toMatchObject({
+      position: "relative",
+      width: "100%",
+      height: "100%",
+      transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }],
+    });
+  });
+
+  it("keeps the windowed key set identical to both non-traveling identity variants", () => {
+    // draggable-but-not-traveling (held card, still open) and
+    // plain-identity (neither draggable nor traveling) must both restore
+    // every key the windowed dragStyle branch can set.
+    const registry = new SharedElementRegistry();
+    const identityCoordinator = (draggableRoute: string | null) =>
+      ({
+        begin: () => false,
+        canBeginInteractive: () => false,
+        settleInteractive: () => false,
+        deferUntilIdle: () => () => undefined,
+        invalidateReturnCapsule: () => undefined,
+        registerDismissGesture: () => undefined,
+        registerScene: (
+          ...args: Parameters<SharedElementRegistry["registerScene"]>
+        ) => registry.registerScene(...args),
+        registerElement: (
+          ...args: Parameters<SharedElementRegistry["registerElement"]>
+        ) => registry.registerElement(...args),
+        progress: { value: 0 },
+        gestureProgress: { value: 0 },
+        gestureTranslationY: { value: 0 },
+        interactiveReady: { value: 0 },
+        dragX: { value: 0 },
+        dragY: { value: 0 },
+        dragScale: { value: 1 },
+        dragHold: { value: 0 },
+        cardProgress: { value: 0 },
+        sceneTravelTarget: { value: notReadyTarget },
+        sceneWidth: { value: 400 },
+        sceneHeight: { value: 800 },
+        closingRoute: null,
+        draggableRoute,
+        sceneRole: () => null,
+        phase: "idle",
+        direction: null,
+        failure: null,
+      } as unknown as CoordinatorContextValue);
+
+    const [windowed] = renderTravel(
+      travelCoordinator({ cardProgressValue: 0.5 })
+    );
+    const [draggableIdentity] = renderTravel(identityCoordinator("detail"));
+    const [plainIdentity] = renderTravel(identityCoordinator(null));
+    expect(Object.keys(draggableIdentity).sort()).toEqual(
+      Object.keys(windowed).sort()
+    );
+    expect(Object.keys(plainIdentity).sort()).toEqual(
+      Object.keys(windowed).sort()
+    );
   });
 });

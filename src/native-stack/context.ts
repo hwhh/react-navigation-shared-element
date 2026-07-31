@@ -54,6 +54,20 @@ export type CoordinatorContextValue = {
   dragScale: SharedValue<number>;
   /** Route whose live scene the drag applies to, or null when nothing is held. */
   draggableRoute: string | null;
+  /**
+   * The card clock: dismiss progress with the held fraction removed. The live
+   * scene composes its travel transform from it so a close reads as one card.
+   */
+  cardProgress: SharedValue<number>;
+  /** 1 for the whole hold, unwinding on release with the settle spring. */
+  dragHold: SharedValue<number>;
+  /** Source-card rect (overlay coordinates) the closing scene travels into. */
+  sceneTravelTarget: SharedValue<SceneTravelTarget>;
+  /** Live scene dimensions, published from the provider root's onLayout. */
+  sceneWidth: SharedValue<number>;
+  sceneHeight: SharedValue<number>;
+  /** Route whose live scene is closing (travels as the card), or null. */
+  closingRoute: string | null;
   sceneRole: (routeId: string) => SharedTransitionSceneRole;
   phase: SharedTransitionPhase;
   direction: SharedTransitionDirection | null;
@@ -65,6 +79,23 @@ export type SharedTransitionDismissRegistration = Readonly<{
   scrollOffset?: SharedValue<number>;
   distance: number;
   refreshKey?: string | number;
+  /** Initial touch directions that may grab the card. Defaults to "down". */
+  activationAxis?: "down" | "any";
+}>;
+
+/**
+ * Where a closing scene lands: the source card's rect and corner radius in
+ * overlay coordinates, measured from the retained close capture's START
+ * endpoint. `ready: 0` means no measurement arrived — the scene then keeps
+ * the plain dissolve close, never a flight to a guessed rect.
+ */
+export type SceneTravelTarget = Readonly<{
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  radius: number;
+  ready: 0 | 1;
 }>;
 
 export type SharedTransitionSceneRole =

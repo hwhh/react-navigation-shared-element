@@ -2,7 +2,10 @@ import {
   SharedElement as PrimitiveSharedElement,
   type SharedElementNode,
 } from "@hwhh/react-native-shared-element";
-import { ReanimatedSharedElementTransition } from "@hwhh/react-native-shared-element/reanimated";
+import {
+  ReanimatedSharedElementTransition,
+  SharedElementProgressHub,
+} from "@hwhh/react-native-shared-element/reanimated";
 import * as React from "react";
 import { AccessibilityInfo, StyleSheet, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
@@ -21,6 +24,7 @@ import { scheduleOnUI } from "react-native-worklets";
 
 import {
   consumeReturnCapsule,
+  createInterruptedReturnCapsule,
   createRetainedCloseSession,
   createReturnCapsule,
   findReturnCapsule,
@@ -35,6 +39,7 @@ import {
   CoordinatorRegistrationContext,
   type CoordinatorContextValue,
   type CoordinatorRegistrationContextValue,
+  type SceneTravelTarget,
   type SharedTransitionDismissRegistration,
 } from "./context";
 import {
@@ -67,12 +72,14 @@ import {
 } from "./renderSelection";
 import {
   canClearCompletedSession,
+  canInterruptOpenSession,
   captureInactivityMilestone,
   createSharedTransitionSession,
   initialSharedTransitionState,
   normalizeTransitionElements,
   sharedTransitionReducer,
   shouldDispatchNavigation,
+  type SessionElement,
   type SharedTransitionLifecycle,
   type SharedTransitionSession,
 } from "./stateMachine";
@@ -92,9 +99,37 @@ const DEFAULT_PHASE_TIMEOUT = 2_000;
 const DEFAULT_CLOSE_DESTINATION_GRACE = 180;
 const DEFAULT_RESTORATION_TIMEOUT = 750;
 const ANIMATION_DEADLINE_SLACK = 500;
+/**
+ * `interacting` is host-driven: a public `settleInteractive` caller (or a
+ * custom gesture built on `begin`/`canBeginInteractive`) owns ending it, and
+ * the package-owned pan's `onFinalize` always settles on its own (see the
+ * dismiss gesture below). Neither guarantees a call ever arrives — a host
+ * gesture handler can be torn down, throw, or simply never release. This
+ * budget is generous on purpose: it exists only to eventually unwedge a
+ * session nothing will ever settle, not to bound normal interaction time.
+ */
+const DEFAULT_INTERACTIVE_TIMEOUT = 30_000;
 const DEFAULT_OPEN_DURATION = 440;
 const DEFAULT_CLOSE_DURATION = 360;
 /** Travel before a touch is read as a grab rather than a tap. */
+/**
+ * Single-clock fan-out group per plane-set. The id must be STABLE for a
+ * mounted plane's whole lifetime (open -> retained -> close -> conversion):
+ * changing hubId remounts the native view, which would destroy its retained
+ * capture. The first element transitionId of the set is preserved by
+ * createReturnCapsule and the retained close, so it is exactly that stable
+ * identity. Backdrops run a different clock and stay on per-plane progress.
+ */
+function hubKeyForElements(
+  elements: readonly SessionElement[]
+): string | undefined {
+  const first = elements.find((element) => element.kind === "element");
+  return first ? `rnav-hub:${first.transitionId}` : undefined;
+}
+
+/** Fraction of an opening flight over which the source residual is retired. */
+const BACKDROP_LEAD = 0.45;
+
 const GRAB_SLOP = 6;
 /**
  * How much more vertical than lateral a grab must be. Only the START of a drag
@@ -134,6 +169,13 @@ export type SharedTransitionProviderProps = React.PropsWithChildren<{
    */
   closeDestinationGraceMs?: number;
   restorationTimeoutMs?: number;
+  /**
+   * Watchdog for the `interacting` phase, which is otherwise host-driven
+   * (`settleInteractive`) and has no other deadline. Force-cancels a session
+   * whose gesture never settles. Defaults to 30s — generous by design, since
+   * it only guards against a host bug or crash, never normal interaction.
+   */
+  interactiveTimeoutMs?: number;
   /** One clock policy for every route and element. Defaults to `timing`. */
   motion?: SharedTransitionMotion;
   /** Stable color revealed outside the expanding surface. */
@@ -175,9 +217,9 @@ export type SharedTransitionTiming = Readonly<{
    */
   sourceMs: number | null;
   /**
-   * Navigation dispatch to `ready`: the destination screen's first render, its
-   * endpoint captures, and the destination whole-window residual. On an open
-   * this is usually the largest term and none of it is visible.
+   * Navigation dispatch to `ready`: the destination screen's first render and
+   * its endpoint captures. On an open this is usually the largest term and
+   * none of it is visible.
    */
   destinationMs: number | null;
   /** `ready` to the end of motion — the only interval the user sees moving. */
@@ -232,6 +274,64 @@ type PendingInteractiveSettlement = {
   startReceived: boolean;
   completed: boolean;
 };
+
+/**
+ * The completed open in the settle window that this close request may take
+ * over, or null. Motion-complete is what makes the hand-off sound: in
+ * `restoring`/`complete` the session is inactive, so every native host has
+ * already restored synchronously and retained its capture — reactivating them
+ * for the close is the same sequence a post-idle retained close uses.
+ */
+function interruptibleOpenForRequest(
+  session: SharedTransitionSession | null,
+  request: Pick<
+    SharedTransitionRequest,
+    "direction" | "fromRoute" | "toRoute" | "elements"
+  >
+): SharedTransitionSession | null {
+  if (
+    !session ||
+    request.direction !== "close" ||
+    !canInterruptOpenSession(session) ||
+    !returnCapsuleMatches(
+      {
+        fromRoute: session.fromRoute,
+        toRoute: session.toRoute,
+        elements: session.elements,
+        captureReady: false,
+      },
+      request
+    )
+  ) {
+    return null;
+  }
+  return session;
+}
+
+/**
+ * Parks the shared clock at the converted close's baseline. Scheduled before
+ * the `interrupt-open` dispatch, so FIFO ordering guarantees it runs before
+ * any later activation or motion start for the close. While the open's planes
+ * are inactive (they are, in `restoring`/`complete`) the park is invisible.
+ */
+function parkProgressForConversion(
+  progress: SharedValue<number>,
+  interactiveReady: SharedValue<number>,
+  gestureSettled: SharedValue<number>,
+  respectSettle: number
+) {
+  "worklet";
+  if (respectSettle === 1 && gestureSettled.value !== 0) {
+    // The finger already released and its terminal settle owns the clock; its
+    // commit/cancel targets are already correct under close semantics
+    // (commit -> 1, cancel -> 0, seeded from gestureProgress). Cancelling it
+    // here would strand the session in `animating` until the watchdog.
+    return;
+  }
+  cancelAnimation(progress);
+  interactiveReady.value = 0;
+  progress.value = 0;
+}
 
 function resetProgressForIdle(
   progress: SharedValue<number>,
@@ -451,6 +551,7 @@ export function SharedTransitionProvider({
   dismissDragScaleFloor,
   closeDestinationGraceMs,
   restorationTimeoutMs,
+  interactiveTimeoutMs,
   motion = "timing",
   backgroundColor = "transparent",
   maxRetainedDepth,
@@ -555,6 +656,60 @@ export function SharedTransitionProvider({
    * frame where the card jumps from "held" to "at drag progress".
    */
   const dragHold = useSharedValue(0);
+  /**
+   * Where the closing scene lands, and the canvas it travels across. The
+   * target is measured once per open (the retained close capture's START
+   * endpoint, in overlay coordinates) and published in begin()'s close
+   * branch; `ready: 0` keeps the plain dissolve close.
+   *
+   * That measurement is an open-time snapshot: native never re-measures the
+   * plane's START item during a retained reactivation (confirmed against the
+   * Fabric primitive — `prepareRetainedReactivation` refreshes only END;
+   * "START is the pinned visual origin and is never refreshed"), so nothing
+   * updates it mid-flight. A list scroll or a rotation/resize while sitting
+   * on the detail screen can invalidate the retained rect before the close
+   * even begins. The root layout tracker below degrades a stale target back
+   * to `ready: 0` (the classic dissolve) on any provider-root size change,
+   * which is the only invalidation signal available without a re-measure.
+   */
+  const sceneTravelTarget = useSharedValue<SceneTravelTarget>({
+    x: 0,
+    y: 0,
+    width: 0,
+    height: 0,
+    radius: 0,
+    ready: 0,
+  });
+  /** Last committed provider-root layout size; null until the first onLayout. */
+  const lastSceneLayoutSize = React.useRef<{
+    width: number;
+    height: number;
+  } | null>(null);
+  const sceneWidth = useSharedValue(0);
+  const sceneHeight = useSharedValue(0);
+  /**
+   * The clock a retained plane-set's hub holds while no session owns it.
+   * Retained planes park at END (nodePosition 1); driving their hub from a
+   * constant — instead of unmounting it — means the idle progress reset
+   * (which parks the SESSION clock at 0) can never race the hub teardown
+   * and snap dormant planes back to their START rasters.
+   */
+  const parkedProgress = useSharedValue(1);
+  /**
+   * Terminal clocks for a session whose motion is over. Once the flight has
+   * landed, planes must be pinned to the endpoint they came to rest on
+   * instead of tracking the live clock — that clock gets parked at 0 for the
+   * next session, and 0 means "render START" to every plane still joined,
+   * which painted the SOURCE capture over a settled screen for a frame.
+   */
+  const settledOpenProgress = useSharedValue(1);
+  const settledCloseProgress = useSharedValue(0);
+  const surfaceStartRects = React.useRef(
+    new Map<
+      number,
+      { x: number; y: number; width: number; height: number; radius: number }
+    >()
+  );
   const dragScaleFloorValue = useSharedValue(
     Number.isFinite(dismissDragScaleFloor) && dismissDragScaleFloor != null
       ? dismissDragScaleFloor
@@ -565,8 +720,29 @@ export function SharedTransitionProvider({
   const gestureStartY = useSharedValue(0);
   const gestureSettled = useSharedValue(0);
   const gestureActivated = useSharedValue(0);
+  /**
+   * 0 = no dismissible registration: fail the touch immediately so scrolling
+   * pays nothing. 1 = ready: a qualifying touch grabs the card. 2 = registered
+   * but still settling (the opening flight has not retained its return point
+   * yet): keep the touch PENDING instead of failing it, so a drag the user is
+   * already holding activates the moment readiness lands rather than dying.
+   */
   const gestureAvailable = useSharedValue(0);
+  /**
+   * Whether anything in the coordinator could still turn `gestureAvailable`
+   * from 2 into 1 (a session, a prearm, or the accept lock in flight). If a
+   * touch is already down when availability REGRESSES 1 -> 2 (the request
+   * that was ready stops being ready before the touch grabbed it), a clearly
+   * downward drag would otherwise match neither the grab branch (2 is not 1)
+   * nor the release branch (downward is not a release direction) and sit
+   * pending for the rest of the touch, swallowing it from the scroll view
+   * underneath with nothing ever arriving to resolve it. This distinguishes
+   * that dead end from ordinary settling, where staying pending is correct.
+   */
+  const gestureSettling = useSharedValue(0);
   const gestureCaptureReady = useSharedValue(0);
+  /** 0 = downward intent only (default), 1 = lateral intent may grab too. */
+  const gestureActivationAxis = useSharedValue(0);
   const gestureDistance = useSharedValue(1);
   const gestureSettleDuration = useSharedValue(520);
   const gestureSettleReduceMotion = useSharedValue(
@@ -577,6 +753,18 @@ export function SharedTransitionProvider({
   const reverseProgress = useDerivedValue(() => {
     "worklet";
     return 1 - progress.value;
+  });
+  /**
+   * The backdrop's clock, run ahead of the flight so the source residual is
+   * retired early instead of blending across the whole transition. A linear
+   * backdrop leaves both screens near 50% for the middle of the flight, and
+   * two full layouts superimposed reads as ghosting — most visibly as the
+   * source's and destination's card shadows pulsing through each other.
+   */
+  const backdropLeadProgress = useDerivedValue(() => {
+    "worklet";
+    const p = progress.value;
+    return p <= 0 ? 0 : p >= BACKDROP_LEAD ? 1 : p / BACKDROP_LEAD;
   });
   /**
    * The flight clock for the card planes, as opposed to the scene backdrop.
@@ -595,6 +783,19 @@ export function SharedTransitionProvider({
   const reverseCardProgress = useDerivedValue(() => {
     "worklet";
     return 1 - cardProgress.value;
+  });
+  /**
+   * Plane clock for a close whose scene travels as the card. Early in the
+   * flight the window still frames the near-fullscreen scene, so the planes
+   * HOLD at their detail rects — exactly over their live twins — and only
+   * fly in the late phase, carrying the morph into the landed card instead
+   * of scattering along their own straight-line paths mid-flight.
+   */
+  const reverseTravelPlaneProgress = useDerivedValue(() => {
+    "worklet";
+    const q = Math.max(0, Math.min(1, cardProgress.value));
+    const late = q <= 0.4 ? 0 : (q - 0.4) / 0.6;
+    return 1 - late;
   });
   const shouldReduceMotion = useSystemReducedMotion(reducedMotion);
   const onFailureRef = React.useRef(onFailure);
@@ -768,7 +969,14 @@ export function SharedTransitionProvider({
         pendingPrearmRequest.current ??= { request, options };
         return true;
       }
-      if (locked.current) return false;
+      // A close that lands while a cleanly finished open is still settling
+      // does not have to wait for teardown + prearm: the open's planes already
+      // contain both endpoints, so it can be converted in place. Anything else
+      // under the lock is refused exactly as before.
+      const interrupted = locked.current
+        ? interruptibleOpenForRequest(sessionRef.current, request)
+        : null;
+      if (locked.current && !interrupted) return false;
 
       let elements: readonly ResolvedSharedTransitionElement[];
       let duration: number;
@@ -786,6 +994,11 @@ export function SharedTransitionProvider({
         elements = normalizeTransitionElements(request.elements);
         duration = transitionDuration(request, elements, durationDefaults);
       } catch (error) {
+        // `invokeImmediate` dispatches navigation and releases the lock; that
+        // must not happen while the settling open still owns the session, so
+        // an interrupted-window request degrades to the ordinary busy refusal
+        // and the caller's idle retry.
+        if (interrupted) return false;
         invokeImmediate(request, {
           code: "invalid-request",
           message:
@@ -797,6 +1010,7 @@ export function SharedTransitionProvider({
       }
 
       if (shouldReduceMotion || duration === 0) {
+        if (interrupted) return false;
         // No overlay will ever run, so let apps use their ordinary route and
         // navigator options instead of permanently marking the route as a
         // coordinated one. The app-owned fallback remains optional.
@@ -805,12 +1019,14 @@ export function SharedTransitionProvider({
       }
 
       if (request.direction === "close") {
-        const match = findReturnCapsule(capsules, request);
-        if (!match) {
+        const match = interrupted ? null : findReturnCapsule(capsules, request);
+        if (!interrupted && !match) {
           invokeImmediate(request, null, true);
           return true;
         }
-        const { capsule } = match;
+        const capsule = interrupted
+          ? createInterruptedReturnCapsule(interrupted)
+          : match!.capsule;
         if (
           request.interaction === "interactive" &&
           !capsule.captureReady &&
@@ -835,6 +1051,22 @@ export function SharedTransitionProvider({
           failureReported: false,
         };
         returningCapsule.current = capsule;
+        // Publish where the closing scene travels. The surface element IS the
+        // card chrome the planes land on; without a measured rect the scene
+        // keeps the plain dissolve rather than flying to a guessed one.
+        {
+          const surface = capsule.elements.find(
+            (element) =>
+              element.kind === "element" &&
+              element.config.layer === "surface"
+          );
+          const rect = surface
+            ? surfaceStartRects.current.get(surface.transitionId)
+            : undefined;
+          sceneTravelTarget.value = rect
+            ? { ...rect, ready: 1 }
+            : { x: 0, y: 0, width: 0, height: 0, radius: 0, ready: 0 };
+        }
         pendingInteractiveSettlement.current = null;
         motionStarted.current = null;
         lateRearmOwnedByPan.current =
@@ -872,6 +1104,29 @@ export function SharedTransitionProvider({
           interaction: request.interaction ?? "automatic",
           prearmed: capsule.captureReady,
         });
+        if (interrupted) {
+          // Finalize the open's bookkeeping that the skipped teardown owned.
+          // Neutering the pending idle-reset record makes its eventual UI
+          // acknowledgement a no-op (and un-blocks the close's own reset);
+          // the reset worklet itself, if already queued, only parks progress
+          // at 0 — the close's correct baseline.
+          pendingIdleProgressReset.current = null;
+          emitTiming(interrupted);
+          scheduleOnUI(
+            parkProgressForConversion,
+            progress,
+            interactiveReady,
+            gestureSettled,
+            request.interaction === "interactive" ? 1 : 0
+          );
+          beginTiming(closeSession);
+          dispatch({
+            type: "interrupt-open",
+            sessionId: interrupted.id,
+            session: closeSession,
+          });
+          return true;
+        }
         beginTiming(closeSession);
         dispatch({ type: "begin", session: closeSession });
         // Preserve the retained native hosts until the active session exists.
@@ -975,6 +1230,7 @@ export function SharedTransitionProvider({
       beginTiming,
       capsules,
       durationDefaults,
+      emitTiming,
       gestureProgress,
       gestureBaselineTranslationY,
       gestureSettled,
@@ -1014,9 +1270,15 @@ export function SharedTransitionProvider({
       if (prearming != null && returnCapsuleMatches(prearming, request)) {
         return true;
       }
+      // A cleanly finished open whose motion just ended can hand its planes
+      // to this close directly (`interrupt-open`), so availability lands at
+      // the first commit after the last motion frame — a touch the tri-state
+      // pan kept PENDING through the flight activates here — instead of
+      // after restoration, the idle acknowledgement, and the prearm cycle.
+      if (interruptibleOpenForRequest(session, request)) return true;
       return !locked.current && findReturnCapsule(capsules, request) != null;
     },
-    [capsules, prearmSession, shouldReduceMotion]
+    [capsules, prearmSession, session, shouldReduceMotion]
   );
 
   /** The stricter question: can an interactive close start finger-synchronous? */
@@ -1813,21 +2075,37 @@ export function SharedTransitionProvider({
       gestureDistance.value = dismissDistance;
     }
     // Publish availability after every scalar the UI worklet snapshots.
-    gestureAvailable.value = dismissGestureEnabled ? 1 : 0;
+    const nextAvailable = dismissGestureEnabled
+      ? 1
+      : dismissRegistration != null
+      ? 2
+      : 0;
+    gestureAvailable.value = nextAvailable;
+    // A session, a prearm, or the accept lock in flight is the only thing
+    // that can still turn a `2` into a `1` — see gestureSettling's doc.
+    gestureSettling.value =
+      session != null || prearmSession != null || locked.current ? 1 : 0;
     gestureCaptureReady.value = dismissGesturePrearmed ? 1 : 0;
+    gestureActivationAxis.value =
+      dismissRegistration?.value.activationAxis === "any" ? 1 : 0;
   }, [
     activeInteractiveSession,
     dismissDistance,
     dismissDragScaleFloor,
     dismissGestureEnabled,
+    dismissGestureRegistered,
     dismissGesturePrearmed,
+    dismissRegistration,
     dismissTransitionDuration,
     dragScaleFloorValue,
+    gestureActivationAxis,
     gestureAvailable,
     gestureCaptureReady,
     gestureDistance,
     gestureSettleDuration,
     gestureSettleReduceMotion,
+    gestureSettling,
+    prearmSession,
     reducedMotion,
     session,
     validDismissDistance,
@@ -1883,11 +2161,14 @@ export function SharedTransitionProvider({
           // (designed to disambiguate activation) may fail the live drag the
           // user is still holding.
           if (gestureActivated.value !== 0) return;
-          // Only a missing or disabled registration fails the touch. An
-          // unparked capture (`gestureCaptureReady === 0`) still activates and
-          // rearms on demand — failing here is what makes a downward drag do
-          // nothing at all right after arriving, or after any scroll.
-          if (gestureAvailable.value !== 1) {
+          // Only a missing registration fails the touch. An unparked capture
+          // (`gestureCaptureReady === 0`) still activates and rearms on
+          // demand, and a registration that is merely SETTLING (the opening
+          // flight has not retained its return point yet) keeps the touch
+          // pending: readiness routinely lands while the finger is still
+          // down, and activating then is what makes an eager drag right
+          // after arrival catch the card instead of dying.
+          if (gestureAvailable.value === 0) {
             stateManager.fail();
             return;
           }
@@ -1895,9 +2176,16 @@ export function SharedTransitionProvider({
           if (!touch) return;
           const deltaX = touch.absoluteX - gestureStartX.value;
           const deltaY = touch.absoluteY - gestureStartY.value;
+          const lateralGrab =
+            gestureActivationAxis.value === 1 &&
+            Math.abs(deltaX) > GRAB_SLOP &&
+            Math.abs(deltaX) > Math.abs(deltaY) &&
+            deltaY > -GRAB_SLOP;
           if (
-            deltaY > GRAB_SLOP &&
-            Math.abs(deltaY) > Math.abs(deltaX) * GRAB_DOWNWARD_BIAS
+            gestureAvailable.value === 1 &&
+            (lateralGrab ||
+              (deltaY > GRAB_SLOP &&
+                Math.abs(deltaY) > Math.abs(deltaX) * GRAB_DOWNWARD_BIAS))
           ) {
             // The scroll guard applies at the moment of the grab only. Both
             // detail screens scroll, and refusing at sub-pixel offsets made the
@@ -1909,14 +2197,20 @@ export function SharedTransitionProvider({
               const translation = Math.max(0, deltaY);
               gestureTranslationY.value = translation;
               gestureTranslationX.value = deltaX;
+              // Dismiss intent is travel toward "away from open": downward on
+              // the default axis, any lateral direction too on "any". Upward
+              // never counts — there is nothing above the open position.
               gestureProgress.value = dismissProgress(
-                translation,
+                gestureActivationAxis.value === 1
+                  ? Math.hypot(deltaX, translation)
+                  : translation,
                 gestureDistance.value
               );
               // Take the card out of the flight for as long as the finger holds
-              // it. Activation still demands a downward intent, so vertical
-              // scrolling and horizontal pagers keep their touches; only once
-              // the card IS grabbed does it become free to move anywhere.
+              // it. Activation still demands an intentional direction, so
+              // vertical scrolling (and horizontal pagers on the default axis)
+              // keep their touches; only once the card IS grabbed does it
+              // become free to move anywhere.
               dragHold.value = 1;
               dragX.value = dragOffsetX(deltaX);
               dragY.value = dragOffsetY(deltaY);
@@ -1932,7 +2226,22 @@ export function SharedTransitionProvider({
             }
           } else if (
             Math.hypot(deltaX, deltaY) > LATERAL_RELEASE_SLOP &&
-            (deltaY < 0 || Math.abs(deltaX) > Math.abs(deltaY))
+            (deltaY < 0 ||
+              (Math.abs(deltaX) > Math.abs(deltaY) &&
+                gestureActivationAxis.value !== 1) ||
+              // gestureAvailable regressed 1 -> 2 (or never got past 2) with
+              // nothing left in the coordinator that could ever finish
+              // settling it: a downward drag here would otherwise match
+              // neither this release branch (downward isn't a release
+              // direction) nor the grab branch (2 isn't 1), and sit pending
+              // for the rest of the touch — swallowing it from the scroll
+              // view underneath forever. Only release on CLEAR downward
+              // intent, the same bar the grab branch itself uses, so a
+              // still-ambiguous first sample gets another chance next move.
+              (gestureAvailable.value === 2 &&
+                gestureSettling.value === 0 &&
+                deltaY > GRAB_SLOP &&
+                Math.abs(deltaY) > Math.abs(deltaX) * GRAB_DOWNWARD_BIAS))
           ) {
             // Release the touch for scrolling or a horizontal swipe. Judged by
             // direction, not an absolute lateral budget: a thumb arcs, and 12px
@@ -1940,14 +2249,21 @@ export function SharedTransitionProvider({
             // had clearly started. Crucially this now only fires once the touch
             // has travelled far enough to HAVE a direction — a jittery first
             // sample inside the slop used to fail the finger terminally, with no
-            // retry, which is much of why the gesture felt dead.
+            // retry, which is much of why the gesture felt dead. On the "any"
+            // axis a lateral touch is a potential grab (possibly still waiting
+            // on availability), so only clearly-upward scrolling releases.
             stateManager.fail();
           }
         })
         .onUpdate((event) => {
           "worklet";
           const translation = Math.max(0, event.translationY);
-          const next = dismissProgress(translation, gestureDistance.value);
+          const next = dismissProgress(
+            gestureActivationAxis.value === 1
+              ? Math.hypot(event.translationX, translation)
+              : translation,
+            gestureDistance.value
+          );
           gestureTranslationY.value = translation;
           gestureTranslationX.value = event.translationX;
           gestureProgress.value = next;
@@ -1975,9 +2291,15 @@ export function SharedTransitionProvider({
         .onEnd((event) => {
           "worklet";
           gestureSettled.value = 1;
+          // A lateral fling is a dismissal on the "any" axis; an upward fling
+          // never is, on either axis.
+          const commitVelocity =
+            gestureActivationAxis.value === 1
+              ? Math.max(event.velocityY, Math.abs(event.velocityX))
+              : event.velocityY;
           const commit = shouldCommitDismiss(
             gestureProgress.value,
-            event.velocityY
+            commitVelocity
           );
           const velocity = Number.isFinite(event.velocityY)
             ? event.velocityY / gestureDistance.value
@@ -2068,6 +2390,7 @@ export function SharedTransitionProvider({
       gestureSettleDuration,
       gestureSettleReduceMotion,
       gestureSettled,
+      gestureSettling,
       gestureStartX,
       gestureStartY,
       gestureTranslationX,
@@ -2194,6 +2517,32 @@ export function SharedTransitionProvider({
     session?.motion,
     session?.phase,
   ]);
+
+  // `interacting` has no other deadline: it ends only when something calls
+  // `settleInteractive` (the package-owned pan's `onFinalize` always does
+  // this — see the dismiss gesture's onFinalize above — but a public caller
+  // driving its own gesture might never call it, e.g. a torn-down handler or
+  // a bug in host code). Without this watchdog that strands the coordinator
+  // `locked` forever. The budget is deliberately generous; it only exists to
+  // eventually recover from a session nothing will ever settle.
+  React.useEffect(() => {
+    if (!session || session.phase !== "interacting") return;
+    const { id: sessionId, phase } = session;
+    const timeout = setTimeout(() => {
+      dispatch({
+        type: "fail",
+        sessionId,
+        expectedPhase: phase,
+        failure: {
+          code: "interactive-timeout",
+          message:
+            "Timed out waiting for an interactive shared transition to settle",
+          sessionId,
+        },
+      });
+    }, positiveDeadline(interactiveTimeoutMs, DEFAULT_INTERACTIVE_TIMEOUT));
+    return () => clearTimeout(timeout);
+  }, [interactiveTimeoutMs, session?.id, session?.phase]);
 
   const acknowledgeIdleProgressReset = React.useCallback(
     (sessionId: number) => {
@@ -2375,9 +2724,10 @@ export function SharedTransitionProvider({
         hasBackdrop &&
         (routeId === session.fromRoute || routeId === session.toRoute)
       ) {
-        // The paired immutable backdrop crossfades the two scenes. Keeping the
-        // live route trees opaque lets native capture the destination residual
-        // without multiplying that fade through SharedTransitionScene.
+        // The one-sided immutable backdrop fades its source residual over
+        // the live routes. Keeping both route trees opaque is what makes that
+        // reveal correct, instead of multiplying a second fade through
+        // SharedTransitionScene.
         return "background";
       }
       if (routeId === session.fromRoute) {
@@ -2391,11 +2741,25 @@ export function SharedTransitionProvider({
     [session]
   );
 
+  // The scene travels only while an actual close session runs. sceneRole
+  // cannot gate this: with a backdrop present both active routes read as
+  // "background", so the closing route is named explicitly.
+  const closingRoute =
+    session?.direction === "close" ? session.fromRoute : null;
+  const sessionHubId = session ? hubKeyForElements(session.elements) : null;
+  /**
+   * Teardown: the session is finished and its idle clock park is scheduled
+   * from exactly this phase, so planes must already be off the live clock.
+   */
+  const sessionMotionOver = session?.phase === "complete";
   const context = React.useMemo<CoordinatorContextValue>(
     () => ({
       begin,
       canBeginInteractive,
+      cardProgress,
+      closingRoute,
       deferUntilIdle,
+      dragHold,
       dragScale,
       dragX,
       dragY,
@@ -2409,6 +2773,9 @@ export function SharedTransitionProvider({
       registerScene,
       registerElement,
       sceneRole,
+      sceneTravelTarget,
+      sceneWidth,
+      sceneHeight,
       settleInteractive,
       phase: session?.phase ?? "idle",
       direction: session?.direction ?? null,
@@ -2417,7 +2784,10 @@ export function SharedTransitionProvider({
     [
       begin,
       canBeginInteractive,
+      cardProgress,
+      closingRoute,
       deferUntilIdle,
+      dragHold,
       dragScale,
       dragX,
       dragY,
@@ -2431,6 +2801,9 @@ export function SharedTransitionProvider({
       registerElement,
       registerScene,
       sceneRole,
+      sceneTravelTarget,
+      sceneWidth,
+      sceneHeight,
       settleInteractive,
       session?.direction,
       session?.failure,
@@ -2457,21 +2830,41 @@ export function SharedTransitionProvider({
       ...capsules.flatMap((retained) => {
         const ownsPrearm =
           prearmSession != null && retained === prearmingCapsule.current;
+        const hubId = hubKeyForElements(retained.elements);
         return selectTransitionElementsForRender(
           ownsPrearm ? prearmSession : null,
           retained.elements
         ).map((element) => ({
           element,
           ownership: ownsPrearm ? ("prearm" as const) : ("dormant" as const),
+          hubId,
         }));
       }),
-      ...selectTransitionElementsForRender(session, []).map((element) => ({
-        element,
-        ownership: "session" as const,
-      })),
+      ...(session
+        ? (() => {
+            const hubId = hubKeyForElements(session.elements);
+            return selectTransitionElementsForRender(session, []).map(
+              (element) => ({
+                element,
+                ownership: "session" as const,
+                hubId,
+              })
+            );
+          })()
+        : []),
     ],
     [capsules, prearmSession, session]
   );
+  // Measurements live exactly as long as their planes: a transitionId that
+  // left the render set can never be a close target again.
+  React.useEffect(() => {
+    const live = new Set(
+      renderedElements.map(({ element }) => element.transitionId)
+    );
+    for (const key of surfaceStartRects.current.keys()) {
+      if (!live.has(key)) surfaceStartRects.current.delete(key);
+    }
+  }, [renderedElements]);
   const backdropPlanes = React.useMemo(
     () => renderedElements.filter(({ element }) => element.kind === "backdrop"),
     [renderedElements]
@@ -2490,8 +2883,19 @@ export function SharedTransitionProvider({
   const renderTransitionPlane = ({
     element,
     ownership,
+    hubId,
   }: (typeof renderedElements)[number]) => {
     const sessionOwned = ownership === "session";
+    // The closing scene itself travels as the card. The source screen below
+    // is detached mid-flight, so the backdrop plane is the ONLY source of
+    // list pixels behind the traveling card: fade-out draws just its START
+    // (source-list) residual at exactly the dismissed fraction, instead of
+    // crossfading a stale fullscreen detail ghost over the moving card.
+    const travelingBackdrop =
+      element.kind === "backdrop" &&
+      sessionOwned &&
+      session?.direction === "close" &&
+      sceneTravelTarget.value.ready === 1;
     const prearmOwned = ownership === "prearm";
     const captureSession = sessionOwned
       ? session
@@ -2501,9 +2905,16 @@ export function SharedTransitionProvider({
     // A card held under the finger must not interpolate toward the source
     // rect; the backdrop must, so the source scene is revealed behind it.
     // Off a drag the two clocks are identical, so every automatic flight is
-    // byte-for-byte what it was.
+    // byte-for-byte what it was. When the scene itself travels, element
+    // planes ride the late-phase clock instead (see its doc comment).
     const closeProgress =
-      element.kind === "backdrop" ? reverseProgress : reverseCardProgress;
+      element.kind === "backdrop"
+        ? reverseProgress
+        : sessionOwned &&
+          session?.direction === "close" &&
+          sceneTravelTarget.value.ready === 1
+        ? reverseTravelPlaneProgress
+        : reverseCardProgress;
     return (
       <ReanimatedSharedElementTransition
         key={element.transitionId}
@@ -2512,9 +2923,12 @@ export function SharedTransitionProvider({
             ? dormantProgress
             : session?.direction === "close"
             ? closeProgress
+            : element.kind === "backdrop"
+            ? backdropLeadProgress
             : progress
         }
         transitionId={element.transitionId}
+        hubId={element.kind === "element" ? hubId : undefined}
         active={
           captureSession != null &&
           isTransitionElementCaptureActive(captureSession, element)
@@ -2539,16 +2953,41 @@ export function SharedTransitionProvider({
         // motion. Ordinary shared endpoints still conceal START.
         concealStart={element.kind !== "backdrop"}
         concealEnd={element.kind !== "backdrop"}
+        // A plane that is only re-parking a retained capture must not paint.
+        // Its geometry and content match the live view exactly, so the clone
+        // is invisible — EXCEPT for its shadow, which is synthesized on top
+        // of the real one and composites to roughly double the darkness for
+        // the length of every idle refresh. Nothing conceals the live view
+        // during a refresh, so hiding the plane costs nothing.
+        style={prearmOwned ? styles.hidden : undefined}
         start={element.start}
         end={element.end ?? undefined}
         animation={
-          session?.degraded && !element.end
+          travelingBackdrop
+            ? "fade-out"
+            : session?.degraded && !element.end
             ? "fade-out"
             : element.config.animation ?? "move"
         }
         resize={element.config.resize ?? "auto"}
         align={element.config.align ?? "auto"}
         debug={element.config.debug}
+        onMeasure={
+          element.kind === "element"
+            ? (event) => {
+                const { node, layout, style: measuredStyle } =
+                  event.nativeEvent;
+                if (node !== "startNode") return;
+                surfaceStartRects.current.set(element.transitionId, {
+                  x: layout.x,
+                  y: layout.y,
+                  width: layout.width,
+                  height: layout.height,
+                  radius: measuredStyle.borderRadius,
+                });
+              }
+            : undefined
+        }
         onLifecycle={(event) => {
           if (!captureSession) return;
           const lifecycleDispatch = prearmOwned ? prearmDispatch : dispatch;
@@ -2567,7 +3006,33 @@ export function SharedTransitionProvider({
       <CoordinatorRegistrationContext.Provider value={registrationContext}>
         <GestureDetector gesture={dismissGesture}>
           <PrimitiveSharedElement onNode={onRootAncestor} style={styles.fill}>
-            <View style={styles.fill}>
+            <View
+              style={styles.fill}
+              onLayout={(event) => {
+                const { width, height } = event.nativeEvent.layout;
+                sceneWidth.value = width;
+                sceneHeight.value = height;
+                const previous = lastSceneLayoutSize.current;
+                lastSceneLayoutSize.current = { width, height };
+                // A root size change (rotation, window resize/split-screen)
+                // after the target was already captured means the retained
+                // rect may no longer describe where the card actually is.
+                // Native has no re-measure to refresh it against, so degrade
+                // to the classic dissolve close rather than fly to a stale
+                // rect. Harmless before any capture (`ready` is already 0)
+                // and on the very first layout (nothing was captured yet).
+                if (
+                  previous &&
+                  (previous.width !== width || previous.height !== height) &&
+                  sceneTravelTarget.value.ready === 1
+                ) {
+                  sceneTravelTarget.value = {
+                    ...sceneTravelTarget.value,
+                    ready: 0,
+                  };
+                }
+              }}
+            >
               <PrimitiveSharedElement
                 captureMode="hierarchy"
                 onNode={onRootSnapshot}
@@ -2591,6 +3056,41 @@ export function SharedTransitionProvider({
               </PrimitiveSharedElement>
               {renderedElements.length > 0 ? (
                 <TransitionOverlay blocking={blocking}>
+                  {
+                    // One Fabric commit per frame fans progress out natively
+                    // to every element plane of a set. A hub lives as long as
+                    // its RETAINED plane-set (not just the session): while no
+                    // session owns the set it holds the parked clock, so the
+                    // idle progress reset can never reach dormant planes.
+                    // hubId — the planes' retained identity — never changes;
+                    // only the hub's driving clock swaps. Backdrops run their
+                    // own clock and stay on per-plane progress.
+                    [
+                      ...new Set(
+                        renderedElements
+                          .map(({ hubId }) => hubId)
+                          .filter((id): id is string => id != null)
+                      ),
+                    ].map((hubId) => (
+                      <SharedElementProgressHub
+                        key={hubId}
+                        hubId={hubId}
+                        progress={
+                          session == null || hubId !== sessionHubId
+                            ? parkedProgress
+                            : sessionMotionOver
+                            ? session.direction === "close"
+                              ? settledCloseProgress
+                              : settledOpenProgress
+                            : session.direction === "close"
+                            ? sceneTravelTarget.value.ready === 1
+                              ? reverseTravelPlaneProgress
+                              : reverseCardProgress
+                            : progress
+                        }
+                      />
+                    ))
+                  }
                   {backdropPlanes.map(renderTransitionPlane)}
                   {cardPlanes.length > 0 ? (
                     <DraggableTransitionPlanes
@@ -2617,4 +3117,6 @@ export const Provider = SharedTransitionProvider;
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   overlay: { position: "absolute", inset: 0 },
+  /** Keeps a plane's capture lifecycle alive while painting nothing. */
+  hidden: { opacity: 0 },
 });

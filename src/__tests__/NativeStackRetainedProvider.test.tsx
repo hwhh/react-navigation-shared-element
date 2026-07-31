@@ -146,6 +146,7 @@ jest.mock("react-native-gesture-handler", () => {
 
 jest.mock("@hwhh/react-native-shared-element/reanimated", () => ({
   ReanimatedSharedElementTransition: "SharedElementTransition",
+  SharedElementProgressHub: "SharedElementProgressHub",
 }));
 
 jest.mock("@hwhh/react-native-shared-element", () => ({
@@ -249,6 +250,10 @@ function ActivityProviderFixture({ mode }: { mode: "visible" | "hidden" }) {
 
 function transitions(root: ReactTestInstance) {
   return root.findAllByType("SharedElementTransition" as never);
+}
+
+function hubs(root: ReactTestInstance) {
+  return root.findAllByType("SharedElementProgressHub" as never);
 }
 
 function identity(node: ExactNode | undefined): ExactNode {
@@ -393,16 +398,17 @@ async function completeCardOpen({
     )!,
     "ready"
   );
-  const pairedBackdrop = transitions(tree.root).find(
+  // The backdrop's single source-residual capture is its whole life: it stays
+  // one-sided fade-out, so readiness needs no second whole-window raster.
+  const oneSidedBackdrop = transitions(tree.root).find(
     (transition) => transition.props.transitionId === backdropId
   )!;
-  expect(pairedBackdrop.props).toMatchObject({
-    animation: "fade",
+  expect(oneSidedBackdrop.props).toMatchObject({
+    animation: "fade-out",
     concealStart: false,
     concealEnd: false,
-    end: { node: rootSnapshot },
   });
-  await lifecycle(pairedBackdrop, "ready");
+  expect(oneSidedBackdrop.props.end).toBeUndefined();
   beforeRestore?.();
   for (const transitionId of [backdropId, cardId]) {
     await lifecycle(
@@ -455,7 +461,10 @@ function completeCardOpenWithoutParking({
   });
 }
 
-async function createPrearmedGestureFixture(close = jest.fn()) {
+async function createPrearmedGestureFixture(
+  close = jest.fn(),
+  activationAxis?: "down" | "any"
+) {
   const listSceneOwner = {};
   const listCardOwner = {};
   const detailSceneOwner = {};
@@ -497,6 +506,7 @@ async function createPrearmedGestureFixture(close = jest.fn()) {
     coordinator!.registerDismissGesture(dismissOwner, {
       request: closeRequest,
       distance: 800,
+      activationAxis,
     });
   });
 
@@ -1275,11 +1285,11 @@ describe("retained interactive card lifecycle", () => {
         "ready",
       ])
     );
-    // The two whole-window residual rasterizations are the two separate
-    // capturing-backdrop visits.
+    // The backdrop rasterizes the window exactly once (the source residual);
+    // there is no destination-residual capture on the pre-motion path.
     expect(
       phases.filter((phase) => phase === "capturing-backdrop")
-    ).toHaveLength(2);
+    ).toHaveLength(1);
 
     act(() => tree!.unmount());
   });
@@ -2129,6 +2139,107 @@ describe("retained interactive card lifecycle", () => {
     act(() => tree.unmount());
   });
 
+  it("force-cancels an interacting session whose gesture never settles", async () => {
+    const onFailure = jest.fn();
+    const listSceneOwner = {};
+    const listCardOwner = {};
+    const detailSceneOwner = {};
+    const detailCardOwner = {};
+
+    let tree: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider
+          interactiveTimeoutMs={100}
+          reducedMotion="never"
+          onFailure={onFailure}
+        >
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+    act(() => {
+      coordinator!.registerScene("list", listSceneOwner, listScene);
+      coordinator!.registerElement("list", "card", listCardOwner, listCard);
+    });
+    const { backdropId, cardId } = await completeCardOpen({
+      tree,
+      fromRoute: "list",
+      toRoute: "detail",
+      sourceCard: listCard,
+      destinationScene: detailScene,
+      destinationCard: detailCard,
+      destinationSceneOwner: detailSceneOwner,
+      destinationCardOwner: detailCardOwner,
+      action: jest.fn(),
+    });
+    const transitionIds = [backdropId, cardId] as const;
+
+    // A public interactive caller — not the package-owned pan — begins a
+    // close and then, unlike the pan's onFinalize, never calls
+    // settleInteractive (a torn-down handler, a bug in host code, ...).
+    // Fake timers must be active before the watchdog's setTimeout is
+    // scheduled (i.e. before entering "interacting"), or it schedules
+    // against the real clock and leaks past this test.
+    jest.useFakeTimers();
+    act(() => {
+      expect(
+        coordinator!.begin({
+          direction: "close",
+          interaction: "interactive",
+          fromRoute: "detail",
+          toRoute: "list",
+          elements: ["card"],
+          action: jest.fn(),
+        })
+      ).toBe(true);
+    });
+    expect(coordinator!.phase).toBe("interacting");
+
+    act(() => {
+      jest.advanceTimersByTime(99);
+    });
+    expect(coordinator!.phase).toBe("interacting");
+    expect(onFailure).not.toHaveBeenCalled();
+
+    act(() => {
+      jest.advanceTimersByTime(1);
+    });
+    expect(coordinator!.phase).toBe("restoring");
+    expect(coordinator!.failure?.code).toBe("interactive-timeout");
+    expect(onFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "interactive-timeout" })
+    );
+    jest.useRealTimers();
+
+    // The watchdog's failure still restores and clears normally, releasing
+    // the acceptance lock so the coordinator is not wedged.
+    for (const transitionId of transitionIds) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("idle");
+    act(() => {
+      expect(
+        coordinator!.begin({
+          direction: "open",
+          fromRoute: "detail",
+          toRoute: "list",
+          elements: ["card"],
+          action: jest.fn(),
+        })
+      ).toBe(true);
+    });
+    expect(coordinator!.phase).not.toBe("idle");
+
+    act(() => tree.unmount());
+  });
+
   it("stages the backdrop, cancels without navigation, then commits behind the overlay", async () => {
     const open = jest.fn();
     const close = jest.fn();
@@ -2203,15 +2314,16 @@ describe("retained interactive card lifecycle", () => {
     );
     expect(pairedCard).toBeDefined();
     await lifecycle(pairedCard!, "ready");
+    // No second whole-window raster: the backdrop keeps its one-sided
+    // source residual and readiness follows the semantic destinations alone.
     const pairedBackdrop = transitions(tree.root).find(
       (transition) =>
         transition.props.transitionId === openingBackdrop!.props.transitionId
     )!;
     expect(pairedBackdrop.props).toMatchObject({
-      animation: "fade",
-      end: { node: rootSnapshot },
+      animation: "fade-out",
     });
-    await lifecycle(pairedBackdrop, "ready");
+    expect(pairedBackdrop.props.end).toBeUndefined();
 
     for (const transition of transitions(tree.root)) {
       await lifecycle(transition, "restored");
@@ -2895,5 +3007,955 @@ describe("retained interactive card lifecycle", () => {
     act(() => tree.unmount());
     globalThis.requestAnimationFrame = previousRequestFrame;
     globalThis.cancelAnimationFrame = previousCancelFrame;
+  });
+});
+
+describe("interruptible opens (settle-window conversion)", () => {
+  const previousRequestFrame = globalThis.requestAnimationFrame;
+  const previousCancelFrame = globalThis.cancelAnimationFrame;
+  let nextFrame = 1;
+
+  beforeEach(() => {
+    // committing-navigation -> destination-revealed hops on two frames.
+    globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+      callback(0);
+      return nextFrame++;
+    }) as typeof globalThis.requestAnimationFrame;
+    globalThis.cancelAnimationFrame = jest.fn();
+  });
+
+  afterEach(() => {
+    globalThis.requestAnimationFrame = previousRequestFrame;
+    globalThis.cancelAnimationFrame = previousCancelFrame;
+    mockDeferJSWork = false;
+    flushMockJSWork();
+    mockDeferUIWork = false;
+    flushMockUIWork();
+  });
+
+  /**
+   * Drives an open up to (but not through) its settle window. The detail
+   * screen registers its dismiss hook mid-open, exactly as a real screen
+   * mounts it after the navigation dispatch. `finishMotion` then completes
+   * the flight, leaving the session in `restoring` — motion over, teardown
+   * (restored pulses, idle ack, prearm) not yet run.
+   */
+  async function openToSettleWindow({
+    open = jest.fn(),
+    close = jest.fn(),
+  }: { open?: jest.Mock; close?: jest.Mock } = {}) {
+    let tree!: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider reducedMotion="never">
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+    act(() => {
+      coordinator!.registerScene("list", {}, listScene);
+      coordinator!.registerElement("list", "card", {}, listCard);
+    });
+    act(() => {
+      expect(
+        coordinator!.begin({
+          direction: "open",
+          fromRoute: "list",
+          toRoute: "detail",
+          elements: ["card"],
+          action: open,
+        })
+      ).toBe(true);
+    });
+    const card = transitions(tree.root).find(
+      (transition) =>
+        transition.props.active && transition.props.start.node === listCard
+    )!;
+    const cardId = card.props.transitionId;
+    await lifecycle(card, "start-ready");
+    const backdrop = transitions(tree.root).find(
+      (transition) =>
+        transition.props.active && transition.props.start.node === rootSnapshot
+    )!;
+    const backdropId = backdrop.props.transitionId;
+    await lifecycle(backdrop, "ready");
+    const closeRequest = {
+      direction: "close" as const,
+      interaction: "interactive" as const,
+      fromRoute: "detail",
+      toRoute: "list",
+      elements: ["card"],
+      action: close,
+    };
+    const detailSceneOwner = {};
+    act(() => {
+      coordinator!.registerScene("detail", detailSceneOwner, detailScene);
+      coordinator!.registerElement("detail", "card", {}, detailCard);
+      coordinator!.registerDismissGesture(
+        {},
+        { request: closeRequest, distance: 800 }
+      );
+    });
+    expect(open).toHaveBeenCalledTimes(1);
+
+    const finishMotion = async () => {
+      // The one-sided backdrop became ready with its single source-residual
+      // capture; the card's destination readiness completes the pre-roll.
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === cardId
+        )!,
+        "ready"
+      );
+      // The mocked clock completes instantly, so the open is at
+      // motion-complete: inactive, restore pulses still outstanding.
+      expect(coordinator!.phase).toBe("restoring");
+      expect(coordinator!.direction).toBe("open");
+    };
+
+    return {
+      backdropId,
+      cardId,
+      close,
+      closeRequest,
+      detailSceneOwner,
+      finishMotion,
+      tree,
+    };
+  }
+
+  it("converts a drag during the settle window into the close", async () => {
+    const {
+      backdropId,
+      cardId,
+      close,
+      closeRequest,
+      detailSceneOwner,
+      finishMotion,
+      tree,
+    } = await openToSettleWindow();
+    await finishMotion();
+    // The strict public probe still demands a parked capture; only the
+    // package pan (which rearms on demand) may start here.
+    expect(coordinator!.canBeginInteractive(closeRequest)).toBe(false);
+
+    const activate = jest.fn();
+    const fail = jest.fn();
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 420 }] },
+        { activate, fail }
+      );
+    });
+    expect(fail).not.toHaveBeenCalled();
+    expect(activate).toHaveBeenCalledTimes(1);
+    // The completed open handed its planes to a retained close in place:
+    // no teardown, no idle ack, no prearm ran first.
+    expect(coordinator!.direction).toBe("close");
+    expect(coordinator!.phase).toBe("rearming");
+    // Same native hosts: the planes never unmounted.
+    expect(
+      transitions(tree.root)
+        .map((transition) => transition.props.transitionId)
+        .sort()
+    ).toEqual([backdropId, cardId].sort());
+
+    await rearmRetainedTransitions(tree, [backdropId, cardId]);
+    expect(coordinator!.phase).toBe("interacting");
+    // The drag's accumulated travel published on activation, so the surface
+    // is under the finger, not trailing it.
+    expect(coordinator!.interactiveReady.value).toBe(1);
+    expect(coordinator!.progress.value).toBeCloseTo(0.4);
+
+    act(() => {
+      mockPanHandlers.onUpdate?.({ translationY: 400 });
+    });
+    expect(coordinator!.progress.value).toBeCloseTo(0.5);
+
+    act(() => {
+      mockPanHandlers.onEnd?.({ velocityY: 0 });
+      mockPanHandlers.onFinalize?.();
+    });
+    // The interrupted close dispatches the dismiss navigation (goBack):
+    // the open's own navigation already committed and its gate is spent.
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(coordinator!.phase).toBe("committing-navigation");
+
+    act(() => coordinator!.registerScene("detail", detailSceneOwner, null));
+    for (const transitionId of [backdropId, cardId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("idle");
+
+    act(() => tree.unmount());
+  });
+
+  it("keeps a touch during the open pending and activates it at motion-complete", async () => {
+    const { finishMotion, tree } = await openToSettleWindow();
+
+    const activate = jest.fn();
+    const fail = jest.fn();
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 420 }] },
+        { activate, fail }
+      );
+    });
+    // Motion has not completed: the touch is neither failed nor activated.
+    expect(fail).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
+    expect(coordinator!.direction).toBe("open");
+
+    await finishMotion();
+    // The held finger's next sample activates with its accumulated travel.
+    act(() => {
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 460 }] },
+        { activate, fail }
+      );
+    });
+    expect(fail).not.toHaveBeenCalled();
+    expect(activate).toHaveBeenCalledTimes(1);
+    expect(coordinator!.direction).toBe("close");
+    expect(coordinator!.phase).toBe("rearming");
+    expect(coordinator!.gestureProgress.value).toBeCloseTo(0.45);
+
+    act(() => tree.unmount());
+  });
+
+  it("re-retains the capsule when the interrupted close cancels", async () => {
+    const { backdropId, cardId, close, closeRequest, finishMotion, tree } =
+      await openToSettleWindow();
+    await finishMotion();
+
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 360 }] },
+        { activate: jest.fn(), fail: jest.fn() }
+      );
+    });
+    expect(coordinator!.phase).toBe("rearming");
+    await rearmRetainedTransitions(tree, [backdropId, cardId]);
+    expect(coordinator!.phase).toBe("interacting");
+
+    // Release below the commit threshold: the close cancels back onto the
+    // still-open detail screen.
+    act(() => {
+      mockPanHandlers.onEnd?.({ velocityY: 0 });
+      mockPanHandlers.onFinalize?.();
+    });
+    expect(close).not.toHaveBeenCalled();
+    expect(coordinator!.phase).toBe("restoring");
+    for (const transitionId of [backdropId, cardId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("idle");
+    // The synthesized capsule was retained with its END freshly rearmed, so
+    // the next drag is finger-synchronous.
+    expect(coordinator!.canBeginInteractive(closeRequest)).toBe(true);
+
+    act(() => tree.unmount());
+  });
+
+  it("converts a programmatic close during the settle window", async () => {
+    const buttonClose = jest.fn();
+    const { backdropId, cardId, detailSceneOwner, finishMotion, tree } =
+      await openToSettleWindow();
+    await finishMotion();
+
+    act(() => {
+      expect(
+        coordinator!.begin({
+          direction: "close",
+          fromRoute: "detail",
+          toRoute: "list",
+          elements: ["card"],
+          action: buttonClose,
+        })
+      ).toBe(true);
+    });
+    expect(coordinator!.direction).toBe("close");
+    expect(coordinator!.phase).toBe("rearming");
+    expect(buttonClose).not.toHaveBeenCalled();
+
+    await rearmRetainedTransitions(tree, [backdropId, cardId]);
+    // Automatic motion starts from the parked clock and (instantly, under the
+    // mocked clock) commits navigation.
+    expect(coordinator!.phase).toBe("committing-navigation");
+    expect(buttonClose).toHaveBeenCalledTimes(1);
+
+    act(() => coordinator!.registerScene("detail", detailSceneOwner, null));
+    for (const transitionId of [backdropId, cardId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("idle");
+
+    act(() => tree.unmount());
+  });
+
+  it("converts at complete and neuters the open's pending idle reset", async () => {
+    const {
+      backdropId,
+      cardId,
+      close,
+      detailSceneOwner,
+      finishMotion,
+      tree,
+    } = await openToSettleWindow();
+    await finishMotion();
+
+    // Let the open reach `complete` with its idle progress reset scheduled
+    // but not yet executed on the UI runtime.
+    mockDeferUIWork = true;
+    for (const transitionId of [backdropId, cardId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("complete");
+    expect(mockPendingUIWork.length).toBeGreaterThan(0);
+
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 420 }] },
+        { activate: jest.fn(), fail: jest.fn() }
+      );
+    });
+    expect(coordinator!.direction).toBe("close");
+    expect(coordinator!.phase).toBe("rearming");
+
+    // The open's queued reset runs harmlessly after the conversion: it parks
+    // the clock at the close's baseline and its acknowledgement no-ops
+    // against the neutered record instead of clearing the live close.
+    act(() => {
+      mockDeferUIWork = false;
+      flushMockUIWork();
+    });
+    expect(coordinator!.direction).toBe("close");
+    expect(coordinator!.phase).toBe("rearming");
+    expect(coordinator!.progress.value).toBe(0);
+
+    await rearmRetainedTransitions(tree, [backdropId, cardId]);
+    expect(coordinator!.phase).toBe("interacting");
+    act(() => {
+      mockPanHandlers.onEnd?.({ velocityY: 0 });
+      mockPanHandlers.onFinalize?.();
+    });
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(coordinator!.phase).toBe("committing-navigation");
+
+    act(() => coordinator!.registerScene("detail", detailSceneOwner, null));
+    for (const transitionId of [backdropId, cardId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    // The close's own eventual idle reset was not blocked by a stale pending
+    // record, so the coordinator returns to idle.
+    expect(coordinator!.phase).toBe("idle");
+
+    act(() => tree.unmount());
+  });
+
+  it("refuses a close that does not match the settling open", async () => {
+    const mismatch = jest.fn();
+    const { finishMotion, tree } = await openToSettleWindow();
+    await finishMotion();
+
+    act(() => {
+      expect(
+        coordinator!.begin({
+          direction: "close",
+          fromRoute: "detail",
+          toRoute: "elsewhere",
+          elements: ["card"],
+          action: mismatch,
+        })
+      ).toBe(false);
+    });
+    expect(mismatch).not.toHaveBeenCalled();
+    expect(coordinator!.direction).toBe("open");
+    expect(coordinator!.phase).toBe("restoring");
+
+    act(() => tree.unmount());
+  });
+});
+
+describe("scene travel target invalidation", () => {
+  it("degrades a captured close target to the dissolve fallback when the root layout size changes", async () => {
+    const open = jest.fn();
+    const listSceneOwner = {};
+    const listSurfaceOwner = {};
+    const detailSceneOwner = {};
+    const detailSurfaceOwner = {};
+
+    let tree: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider reducedMotion="never">
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+
+    const rootLayoutView = tree.root
+      .findAllByType("View" as never)
+      .find((view) => typeof view.props.onLayout === "function")!;
+    act(() => {
+      rootLayoutView.props.onLayout({
+        nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 800 } },
+      });
+    });
+
+    act(() => {
+      coordinator!.registerScene("list", listSceneOwner, listScene);
+      coordinator!.registerElement(
+        "list",
+        "surface",
+        listSurfaceOwner,
+        listCard
+      );
+      coordinator!.begin({
+        direction: "open",
+        fromRoute: "list",
+        toRoute: "detail",
+        elements: [{ id: "surface", layer: "surface" }],
+        action: open,
+      });
+    });
+
+    const openingSurface = transitions(tree.root).find(
+      (transition) => transition.props.start.node === listCard
+    )!;
+    const surfaceId = openingSurface.props.transitionId;
+    // Native fires this once the START item's style/content are first
+    // captured; sceneTravelTarget is later built from this measurement.
+    act(() => {
+      openingSurface.props.onMeasure({
+        nativeEvent: {
+          node: "startNode",
+          layout: { x: 10, y: 20, width: 100, height: 140 },
+          style: { borderRadius: 8 },
+        },
+      });
+    });
+    await lifecycle(openingSurface, "start-ready");
+    const openingBackdrop = transitions(tree.root).find(
+      (transition) => transition.props.start.node === rootSnapshot
+    )!;
+    const backdropId = openingBackdrop.props.transitionId;
+    await lifecycle(openingBackdrop, "ready");
+
+    act(() => {
+      coordinator!.registerScene("detail", detailSceneOwner, detailScene);
+      coordinator!.registerElement(
+        "detail",
+        "surface",
+        detailSurfaceOwner,
+        detailCard
+      );
+    });
+    await lifecycle(
+      transitions(tree.root).find(
+        (transition) => transition.props.transitionId === surfaceId
+      )!,
+      "ready"
+    );
+    await lifecycle(
+      transitions(tree.root).find(
+        (transition) => transition.props.transitionId === backdropId
+      )!,
+      "ready"
+    );
+    for (const transitionId of [surfaceId, backdropId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("idle");
+
+    const dismissOwner = {};
+    const closeRequest = {
+      direction: "close" as const,
+      interaction: "interactive" as const,
+      fromRoute: "detail",
+      toRoute: "list",
+      elements: [{ id: "surface", layer: "surface" }],
+      action: jest.fn(),
+    };
+    act(() => {
+      coordinator!.registerDismissGesture(dismissOwner, {
+        request: closeRequest,
+        distance: 800,
+      });
+    });
+    await parkRetainedTransitions(tree, [surfaceId, backdropId]);
+
+    act(() => {
+      expect(coordinator!.begin(closeRequest)).toBe(true);
+    });
+    expect(coordinator!.phase).toBe("interacting");
+    expect(coordinator!.sceneTravelTarget.value).toMatchObject({ ready: 1 });
+
+    // A redundant relayout pulse at the same size must not invalidate a
+    // target that is still valid.
+    act(() => {
+      rootLayoutView.props.onLayout({
+        nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 800 } },
+      });
+    });
+    expect(coordinator!.sceneTravelTarget.value.ready).toBe(1);
+
+    // A rotation/resize invalidates the stale open-time snapshot: the
+    // Fabric primitive never re-measures a retained plane's START item (only
+    // END refreshes on reactivation), so nothing else would catch this.
+    act(() => {
+      rootLayoutView.props.onLayout({
+        nativeEvent: { layout: { x: 0, y: 0, width: 800, height: 400 } },
+      });
+    });
+    expect(coordinator!.sceneTravelTarget.value.ready).toBe(0);
+
+    act(() => tree.unmount());
+  });
+});
+
+describe("gestureAvailable 2-with-nothing-settling regression", () => {
+  it("releases a clearly-downward drag instead of leaving the touch pending forever", async () => {
+    // A registration with no matching return capsule, and nothing (no
+    // session, no prearm, no accept lock) that could ever produce one, is
+    // the same worklet state a live 1 -> 2 regression settles into once
+    // whatever was going to arrive has given up: gestureAvailable stuck at
+    // 2, gestureSettling at 0. Before the fix, a clearly-downward drag here
+    // matched neither the grab branch (2 !== 1) nor the release branch
+    // (downward isn't a release direction) and sat pending for the rest of
+    // the touch, swallowing it from the scroll view underneath forever.
+    const dismissOwner = {};
+    const closeRequest = {
+      direction: "close" as const,
+      interaction: "interactive" as const,
+      fromRoute: "detail",
+      toRoute: "list",
+      elements: ["card"],
+      action: jest.fn(),
+    };
+
+    let tree: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider reducedMotion="never">
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+    act(() => {
+      coordinator!.registerDismissGesture(dismissOwner, {
+        request: closeRequest,
+        distance: 800,
+      });
+    });
+    // No open ever ran, so there is no return capsule for this request:
+    // registered but nothing will ever make it ready.
+    expect(coordinator!.canBeginInteractive(closeRequest)).toBe(false);
+
+    const activate = jest.fn();
+    const fail = jest.fn();
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 420 }] },
+        { activate, fail }
+      );
+    });
+    expect(activate).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+
+    act(() => tree.unmount());
+  });
+});
+
+describe("progress hub lifecycle", () => {
+  it("keeps hubId stable across ownership changes, parks the clock with no session, and picks the open/reverseCardProgress clocks", async () => {
+    const open = jest.fn();
+    const listSceneOwner = {};
+    const listCardOwner = {};
+    const detailSceneOwner = {};
+    const detailCardOwner = {};
+
+    let tree: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider reducedMotion="never">
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+    act(() => {
+      coordinator!.registerScene("list", listSceneOwner, listScene);
+      coordinator!.registerElement("list", "card", listCardOwner, listCard);
+    });
+
+    let openHubId: unknown;
+    const { backdropId, cardId } = await completeCardOpen({
+      tree,
+      fromRoute: "list",
+      toRoute: "detail",
+      sourceCard: listCard,
+      destinationScene: detailScene,
+      destinationCard: detailCard,
+      destinationSceneOwner: detailSceneOwner,
+      destinationCardOwner: detailCardOwner,
+      action: open,
+      beforeRestore: () => {
+        // Mid-open: the session owns the hub, so its clock is the plain
+        // open progress -- not one of the close-only reverse clocks.
+        const openHubs = hubs(tree.root);
+        expect(openHubs).toHaveLength(1);
+        openHubId = openHubs[0].props.hubId;
+        coordinator!.progress.value = 0.7;
+        expect(hubs(tree.root)[0].props.hubId).toBe(openHubId);
+        expect(hubs(tree.root)[0].props.progress.value).toBeCloseTo(0.7);
+      },
+    });
+    expect(coordinator!.phase).toBe("idle");
+
+    // Idle and retained: no session owns the hub set, so hubId survives
+    // (same planes, same identity) but the clock parks at 1 regardless of
+    // what `progress` itself does.
+    const idleHubs = hubs(tree.root);
+    expect(idleHubs).toHaveLength(1);
+    expect(idleHubs[0].props.hubId).toBe(openHubId);
+    coordinator!.progress.value = 0.3;
+    expect(hubs(tree.root)[0].props.progress.value).toBe(1);
+
+    // A plain "card" id never registers a "surface" layer element, so
+    // sceneTravelTarget stays not-ready and the close clock is
+    // reverseCardProgress, not reverseTravelPlaneProgress.
+    coordinator!.dragHold.value = 0;
+    const closeRequest = {
+      direction: "close" as const,
+      interaction: "interactive" as const,
+      fromRoute: "detail",
+      toRoute: "list",
+      elements: ["card"],
+      action: jest.fn(),
+    };
+    act(() => {
+      expect(coordinator!.begin(closeRequest)).toBe(true);
+    });
+    expect(hubs(tree.root)).toHaveLength(1);
+    expect(hubs(tree.root)[0].props.hubId).toBe(openHubId);
+    coordinator!.progress.value = 0.7;
+    // reverseCardProgress = 1 - progress * (1 - dragHold) = 1 - 0.7 = 0.3
+    expect(hubs(tree.root)[0].props.progress.value).toBeCloseTo(0.3);
+
+    act(() => {
+      expect(coordinator!.settleInteractive(false)).toBe(true);
+    });
+    for (const transitionId of [backdropId, cardId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("idle");
+
+    act(() => tree.unmount());
+  });
+
+  it("selects reverseTravelPlaneProgress for a close whose scene travels (sceneTravelTarget ready)", async () => {
+    const open = jest.fn();
+    const listSceneOwner = {};
+    const listSurfaceOwner = {};
+    const detailSceneOwner = {};
+    const detailSurfaceOwner = {};
+
+    let tree: ReactTestRenderer;
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider reducedMotion="never">
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+    act(() => {
+      coordinator!.registerScene("list", listSceneOwner, listScene);
+      coordinator!.registerElement(
+        "list",
+        "surface",
+        listSurfaceOwner,
+        listCard
+      );
+      coordinator!.begin({
+        direction: "open",
+        fromRoute: "list",
+        toRoute: "detail",
+        elements: [{ id: "surface", layer: "surface" }],
+        action: open,
+      });
+    });
+
+    const openingSurface = transitions(tree.root).find(
+      (transition) => transition.props.start.node === listCard
+    )!;
+    const surfaceId = openingSurface.props.transitionId;
+    act(() => {
+      openingSurface.props.onMeasure({
+        nativeEvent: {
+          node: "startNode",
+          layout: { x: 10, y: 20, width: 100, height: 140 },
+          style: { borderRadius: 8 },
+        },
+      });
+    });
+    await lifecycle(openingSurface, "start-ready");
+    const openingBackdrop = transitions(tree.root).find(
+      (transition) => transition.props.start.node === rootSnapshot
+    )!;
+    const backdropId = openingBackdrop.props.transitionId;
+    await lifecycle(openingBackdrop, "ready");
+    act(() => {
+      coordinator!.registerScene("detail", detailSceneOwner, detailScene);
+      coordinator!.registerElement(
+        "detail",
+        "surface",
+        detailSurfaceOwner,
+        detailCard
+      );
+    });
+    await lifecycle(
+      transitions(tree.root).find(
+        (transition) => transition.props.transitionId === surfaceId
+      )!,
+      "ready"
+    );
+    await lifecycle(
+      transitions(tree.root).find(
+        (transition) => transition.props.transitionId === backdropId
+      )!,
+      "ready"
+    );
+    for (const transitionId of [surfaceId, backdropId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("idle");
+
+    const dismissOwner = {};
+    const closeRequest = {
+      direction: "close" as const,
+      interaction: "interactive" as const,
+      fromRoute: "detail",
+      toRoute: "list",
+      elements: [{ id: "surface", layer: "surface" }],
+      action: jest.fn(),
+    };
+    act(() => {
+      coordinator!.registerDismissGesture(dismissOwner, {
+        request: closeRequest,
+        distance: 800,
+      });
+    });
+    await parkRetainedTransitions(tree, [surfaceId, backdropId]);
+
+    coordinator!.dragHold.value = 0;
+    act(() => {
+      expect(coordinator!.begin(closeRequest)).toBe(true);
+    });
+    expect(coordinator!.sceneTravelTarget.value.ready).toBe(1);
+    // The hub set now includes the element hub (travels) and the backdrop's
+    // own per-plane clock is separate, so only one hub is expected here.
+    const closeHubs = hubs(tree.root);
+    expect(closeHubs).toHaveLength(1);
+    coordinator!.progress.value = 0.7;
+    // reverseTravelPlaneProgress: q=0.7, late=(0.7-0.4)/0.6=0.5, value=0.5.
+    expect(closeHubs[0].props.progress.value).toBeCloseTo(0.5);
+
+    act(() => tree.unmount());
+  });
+});
+
+describe("activationAxis 'any'", () => {
+  afterEach(() => {
+    mockDeferJSWork = false;
+    flushMockJSWork();
+    mockDeferUIWork = false;
+    flushMockUIWork();
+  });
+
+  it("grabs a lateral touch on 'any' but releases the identical touch on the default axis", async () => {
+    const { tree: anyTree } = await createPrearmedGestureFixture(
+      jest.fn(),
+      "any"
+    );
+    const anyActivate = jest.fn();
+    const anyFail = jest.fn();
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 300, absoluteY: 105 }] },
+        { activate: anyActivate, fail: anyFail }
+      );
+    });
+    expect(anyFail).not.toHaveBeenCalled();
+    expect(anyActivate).toHaveBeenCalledTimes(1);
+    act(() => anyTree.unmount());
+
+    const { tree: downTree } = await createPrearmedGestureFixture();
+    const downActivate = jest.fn();
+    const downFail = jest.fn();
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 300, absoluteY: 105 }] },
+        { activate: downActivate, fail: downFail }
+      );
+    });
+    // Same delta, default axis: mostly-lateral travel is a horizontal swipe,
+    // not a grab, so the touch releases instead.
+    expect(downActivate).not.toHaveBeenCalled();
+    expect(downFail).toHaveBeenCalledTimes(1);
+    act(() => downTree.unmount());
+  });
+
+  it("seeds dismiss progress from the hypot of both axes, not vertical travel alone", async () => {
+    const { tree } = await createPrearmedGestureFixture(jest.fn(), "any");
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      // deltaX=700, deltaY=200: mostly lateral. Vertical travel alone would
+      // read as 200/800 = 0.25; the hypot metric reads the actual distance
+      // dragged, hypot(700, 200) ~= 728, i.e. ~0.91 of the 800 distance.
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 800, absoluteY: 300 }] },
+        { activate: jest.fn(), fail: jest.fn() }
+      );
+    });
+    expect(coordinator!.gestureProgress.value).toBeCloseTo(
+      Math.hypot(700, 200) / 800,
+      2
+    );
+    expect(coordinator!.gestureProgress.value).toBeGreaterThan(0.25 + 0.05);
+    act(() => tree.unmount());
+  });
+
+  it("commits a dismissal from lateral fling velocity alone", async () => {
+    const close = jest.fn();
+    const { tree } = await createPrearmedGestureFixture(close, "any");
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      // A short lateral grab: hypot(120, 0)/800 = 0.15, well under the 0.35
+      // commit threshold on progress alone.
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 220, absoluteY: 100 }] },
+        { activate: jest.fn(), fail: jest.fn() }
+      );
+    });
+    expect(coordinator!.gestureProgress.value).toBeLessThan(0.35);
+    act(() => {
+      // Pure lateral fling, no vertical velocity: commitVelocity on "any" is
+      // max(velocityY, |velocityX|) = 1200, past the 850 threshold.
+      mockPanHandlers.onEnd?.({ velocityX: 1200, velocityY: 0 });
+      mockPanHandlers.onFinalize?.();
+    });
+    expect(close).toHaveBeenCalledTimes(1);
+    act(() => tree.unmount());
+  });
+
+  it("never grabs or commits on upward intent, even on the 'any' axis", async () => {
+    const close = jest.fn();
+    const { tree } = await createPrearmedGestureFixture(close, "any");
+    const activate = jest.fn();
+    const fail = jest.fn();
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 300 }],
+      });
+      // Pure upward travel: not a grab in any direction, on any axis.
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 100 }] },
+        { activate, fail }
+      );
+    });
+    expect(activate).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+    act(() => tree.unmount());
+
+    // A live drag that is let go while still moving upward must not commit
+    // either: shouldCommitDismiss never reads a negative progress or
+    // velocity as a dismissal, on either axis.
+    const { tree: liveTree, close: liveClose } =
+      await createPrearmedGestureFixture(jest.fn(), "any");
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 300 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 340 }] },
+        { activate: jest.fn(), fail: jest.fn() }
+      );
+    });
+    act(() => {
+      mockPanHandlers.onEnd?.({ velocityX: 0, velocityY: -1200 });
+      mockPanHandlers.onFinalize?.();
+    });
+    expect(liveClose).not.toHaveBeenCalled();
+    act(() => liveTree.unmount());
   });
 });

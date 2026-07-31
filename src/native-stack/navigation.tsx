@@ -52,6 +52,14 @@ export type SharedTransitionDismissOptions = Readonly<{
    * idle, keeping the next drag finger-synchronous.
    */
   refreshKey?: string | number;
+  /**
+   * Which initial touch directions may grab the card. `"down"` (default)
+   * requires downward intent, leaving lateral movement to horizontal pagers.
+   * `"any"` also grabs on lateral intent — the photo-viewer feel — for
+   * screens with no horizontal paging of their own. Upward intent always
+   * stays with the scroll view.
+   */
+  activationAxis?: "down" | "any";
 }>;
 
 type PendingRemoval = {
@@ -269,6 +277,7 @@ function useSharedTransitionRemovalInternal(
       distance: dismissDistance,
       scrollOffset: dismissOptions.scrollOffset,
       refreshKey: dismissOptions.refreshKey,
+      activationAxis: dismissOptions.activationAxis,
     });
     return () => registerDismissGesture(dismissOwner.current, null);
   }, [
@@ -277,6 +286,7 @@ function useSharedTransitionRemovalInternal(
     dismissEnabled,
     dismissOptions?.scrollOffset,
     dismissOptions?.refreshKey,
+    dismissOptions?.activationAxis,
     dispatchDismiss,
     registerDismissGesture,
   ]);

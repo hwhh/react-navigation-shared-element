@@ -9,7 +9,7 @@ This is a **New-Architecture (Fabric)** fork of the original
 by Hein Rutjes, updated for **React Navigation v7/v8** and **React Native 0.86 / New Architecture**.
 It contains the navigator-neutral native-stack coordinator and the legacy JS-stack binding; their native primitive lives at
 [`@hwhh/react-native-shared-element`](https://github.com/hwhh/react-native-shared-element-fabric)
-(`0.9.0-rc0-fabric.8`).
+(`0.9.0-rc0-fabric.9`).
 
 The package has two explicit, non-overlapping entry points:
 
@@ -82,7 +82,7 @@ consumers do not install a second navigator:
 | `@react-navigation/native`          | 7 / 8                | Required by both adapter entry points.                            |
 | `@react-navigation/native-stack`    | 7 / 8                | Required by native-stack option helpers.                          |
 | `@react-navigation/stack`           | 7 / 8                | Required only by `./js-stack`.                                    |
-| `@hwhh/react-native-shared-element` | `0.9.0-rc0-fabric.8` | Exact Fabric lifecycle/capture protocol required by this release. |
+| `@hwhh/react-native-shared-element` | `0.9.0-rc0-fabric.9` | Exact Fabric lifecycle/capture protocol required by this release. |
 | `react-native-gesture-handler`      | `>=2.28`             | Required by both adapters; Expo 57's 2.32 line is supported.      |
 | `react-native-safe-area-context`    | `>=5.5`              | Required only by `./js-stack`.                                    |
 | `react` / `react-native`            | RN 0.86              | New Architecture.                                                 |
@@ -94,24 +94,30 @@ consumers do not install a second navigator:
 The coordinator exposes `Provider`, `Scene`, `SharedElement`, `useSharedTransition`, generic removal/publication hooks,
 and native-stack option helpers. It captures foreground sources before their
 owning surfaces, then retains a committed native scene-hierarchy capture before
-dispatching an open. After every generation-matched destination is leased, it
-captures the same stable hierarchy again as an immutable destination residual.
-That paired residual and all shared elements use one Reanimated shared value.
-`Scene` supplies an opacity fallback only when root capture is unavailable, and
-a retained close route is popped only after the shared elements land. Retained
-END pixels are refreshed and parked while the destination route is idle, so a
-dismiss follows the finger immediately instead of waiting for capture. An opened
-card is dragged rather than swiped away: it tracks the finger in two dimensions
-and shrinks as it travels, while the scene behind it dissolves in by how far it
-has been pulled down. `dismissDragScaleFloor` (default `0.86`) tunes the shrink.
-Navigation remains app-owned; the package never creates a navigator or
-dispatches an action twice.
+dispatching an open. That single source-residual capture and all shared
+elements use one Reanimated shared value; there is no second whole-window
+capture at destination readiness. `Scene` supplies an opacity fallback only
+when root capture is unavailable, and a retained close route is popped only
+after the shared elements land. Retained END pixels are refreshed and parked
+while the destination route is idle, so a dismiss follows the finger
+immediately instead of waiting for capture. An opened card is dragged rather
+than swiped away: it tracks the finger in two dimensions and shrinks as it
+travels, while the scene behind it dissolves in by how far it has been pulled
+down; on close, the whole screen travels as the card, shrinking from
+fullscreen onto the measured source-card rect (falling back to the classic
+dissolve when no rect was measured, or when a rotation/resize invalidates one
+already captured). `dismissDragScaleFloor` (default `0.86`) tunes the shrink,
+and `dismissOptions.activationAxis: "any"` also grabs on a lateral first
+movement (a diagonal or sideways fling then counts toward the dismiss commit)
+instead of requiring a downward one. Navigation remains app-owned; the package
+never creates a navigator or dispatches an action twice.
 
 The retained hierarchy backdrop is captured by the native primitive, not by
 recursively walking the React tree. Fabric roots use a bounded UIKit hierarchy
-raster on iOS and a forced full-view capture on Android. Both root endpoint
-leases remain visible: the two immutable captures crossfade above the live
-navigator without ever concealing that navigator root.
+raster on iOS and a forced full-view capture on Android. The root endpoint
+lease stays visible: the backdrop is one-sided for its whole life — captured
+once as the source residual and drawn `fade-out` above the live destination
+(or, on close, the live source) — never concealing the navigator root.
 
 Set `motion="spring"` once on `Provider` for a bounded, duration-based, critically damped spring across the entire
 session. The default `motion="timing"` uses an emphasized-decelerate curve; motion is snapshotted when a session begins,
@@ -376,7 +382,7 @@ Return `undefined` (evaluation falls through to the other screen) or an array of
 
 - Native primitive:
   [`@hwhh/react-native-shared-element`](https://github.com/hwhh/react-native-shared-element-fabric)
-  `0.9.0-rc0-fabric.8`, exposing `<SharedElement>`, `<SharedElementTransition>`, and
+  `0.9.0-rc0-fabric.9`, exposing `<SharedElement>`, `<SharedElementTransition>`, and
   `nodeFromRef`.
 - Upstream original: [react-native-shared-element](https://github.com/IjzerenHein/react-native-shared-element) & [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element) by Hein Rutjes.
 
