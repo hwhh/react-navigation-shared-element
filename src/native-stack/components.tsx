@@ -224,7 +224,8 @@ export function SharedTransitionScene({
             opacity:
               1 -
               unitProgress(
-                (q - CONTENT_FADE_START) / (CONTENT_FADE_END - CONTENT_FADE_START)
+                (q - CONTENT_FADE_START) /
+                  (CONTENT_FADE_END - CONTENT_FADE_START)
               ),
             transform: [
               { translateX: (windowWidth - width) / 2 },

@@ -1112,8 +1112,7 @@ export function SharedTransitionProvider({
         {
           const surface = capsule.elements.find(
             (element) =>
-              element.kind === "element" &&
-              element.config.layer === "surface"
+              element.kind === "element" && element.config.layer === "surface"
           );
           const rect = surface
             ? surfaceStartRects.current.get(surface.transitionId)
@@ -3080,8 +3079,11 @@ export function SharedTransitionProvider({
         onMeasure={
           element.kind === "element"
             ? (event) => {
-                const { node, layout, style: measuredStyle } =
-                  event.nativeEvent;
+                const {
+                  node,
+                  layout,
+                  style: measuredStyle,
+                } = event.nativeEvent;
                 if (node !== "startNode") return;
                 surfaceStartRects.current.set(element.transitionId, {
                   x: layout.x,

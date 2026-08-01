@@ -616,11 +616,7 @@ describe("scene travel worklet math", () => {
       height: "100%",
       borderRadius: 0,
       opacity: 1,
-      transform: [
-        { translateX: -12 },
-        { translateY: 34 },
-        { scale: 0.8 },
-      ],
+      transform: [{ translateX: -12 }, { translateY: 34 }, { scale: 0.8 }],
     });
   });
 

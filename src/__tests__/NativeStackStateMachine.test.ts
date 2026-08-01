@@ -584,7 +584,8 @@ describe("native-stack shared transition state machine", () => {
       expectedPhase: "interacting",
       failure: {
         code: "interactive-timeout",
-        message: "Timed out waiting for an interactive shared transition to settle",
+        message:
+          "Timed out waiting for an interactive shared transition to settle",
         sessionId: 12,
       },
     });

@@ -57,13 +57,17 @@ describe("native-stack exact node registry", () => {
 
     // The newest node is the one a flight would fly.
     expect(registry.snapshot("list")?.ancestor.nodeHandle).toBe(1_002);
-    expect(registry.snapshot("list")?.elements.get("photo")?.nodeHandle).toBe(2);
+    expect(registry.snapshot("list")?.elements.get("photo")?.nodeHandle).toBe(
+      2
+    );
 
     // The outgoing instance unmounting afterwards must not revoke either.
     registry.registerScene("list", first, null);
     registry.registerElement("list", "photo", first, null);
     expect(registry.snapshot("list")?.ancestor.nodeHandle).toBe(1_002);
-    expect(registry.snapshot("list")?.elements.get("photo")?.nodeHandle).toBe(2);
+    expect(registry.snapshot("list")?.elements.get("photo")?.nodeHandle).toBe(
+      2
+    );
     warn.mockRestore();
   });
 

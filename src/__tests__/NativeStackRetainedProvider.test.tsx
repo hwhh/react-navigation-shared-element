@@ -3379,14 +3379,8 @@ describe("interruptible opens (settle-window conversion)", () => {
   });
 
   it("converts at complete and neuters the open's pending idle reset", async () => {
-    const {
-      backdropId,
-      cardId,
-      close,
-      detailSceneOwner,
-      finishMotion,
-      tree,
-    } = await openToSettleWindow();
+    const { backdropId, cardId, close, detailSceneOwner, finishMotion, tree } =
+      await openToSettleWindow();
     await finishMotion();
 
     // Let the open reach `complete` with its idle progress reset scheduled

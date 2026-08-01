@@ -312,9 +312,7 @@ describe("retained native-stack return capsule", () => {
       ]);
       expect(capsule.elements[1].start).toBe(open.elements[1].start);
       expect(capsule.elements[1].end).toBe(open.elements[1].end);
-      expect(capsule.elements.every((element) => !element.restored)).toBe(
-        true
-      );
+      expect(capsule.elements.every((element) => !element.restored)).toBe(true);
 
       const close = createRetainedCloseSession({
         id: 12,
