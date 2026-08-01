@@ -721,6 +721,21 @@ export function SharedTransitionProvider({
   const gestureSettled = useSharedValue(0);
   const gestureActivated = useSharedValue(0);
   /**
+   * How far the finger had already travelled when the pan activated.
+   *
+   * Activation measures from the TOUCH-DOWN point (`touch.absoluteY -
+   * gestureStartY`) and hands the card that offset, so the grab is
+   * finger-synchronous. UIKit then resets a recognizer's translation as it
+   * enters Began — which, for a manual-activation pan, is the moment we
+   * activate — so `event.translationY` in onUpdate measures from the
+   * ACTIVATION point instead. Feeding that straight back drops the activation
+   * slop on the first update and jerks the card backwards by it before the
+   * drag resumes: a visible bounce at the start of every dismiss. Re-adding
+   * the origin keeps one continuous coordinate space across the hand-off.
+   */
+  const gestureOriginX = useSharedValue(0);
+  const gestureOriginY = useSharedValue(0);
+  /**
    * 0 = no dismissible registration: fail the touch immediately so scrolling
    * pays nothing. 1 = ready: a qualifying touch grabs the card. 2 = registered
    * but still settling (the opening flight has not retained its return point
@@ -2149,6 +2164,8 @@ export function SharedTransitionProvider({
           gestureActivated.value = 0;
           gestureCommitIntent.value = -1;
           gestureReleaseVelocity.value = 0;
+          gestureOriginX.value = 0;
+          gestureOriginY.value = 0;
           resetDragTransform(dragX, dragY, dragScale, dragHold);
         })
         .onTouchesMove((event, stateManager) => {
@@ -2220,6 +2237,8 @@ export function SharedTransitionProvider({
                 gestureDistance.value,
                 dragScaleFloorValue.value
               );
+              gestureOriginX.value = deltaX;
+              gestureOriginY.value = deltaY;
               gestureActivated.value = 1;
               stateManager.activate();
               runOnJS(beginRegisteredDismiss)();
@@ -2257,23 +2276,27 @@ export function SharedTransitionProvider({
         })
         .onUpdate((event) => {
           "worklet";
-          const translation = Math.max(0, event.translationY);
+          // Both channels are re-based onto the touch-down origin the grab
+          // used; see gestureOriginX/Y.
+          const totalX = event.translationX + gestureOriginX.value;
+          const totalY = event.translationY + gestureOriginY.value;
+          const translation = Math.max(0, totalY);
           const next = dismissProgress(
             gestureActivationAxis.value === 1
-              ? Math.hypot(event.translationX, translation)
+              ? Math.hypot(totalX, translation)
               : translation,
             gestureDistance.value
           );
           gestureTranslationY.value = translation;
-          gestureTranslationX.value = event.translationX;
+          gestureTranslationX.value = totalX;
           gestureProgress.value = next;
           // The card follows the finger in two dimensions. `progress` keeps
           // tracking the downward channel only: it drives the scene backdrop,
           // and how far the source scene has been revealed is a question about
           // dismiss intent, not about how far sideways the card was carried.
           dragHold.value = 1;
-          dragX.value = dragOffsetX(event.translationX);
-          dragY.value = dragOffsetY(event.translationY);
+          dragX.value = dragOffsetX(totalX);
+          dragY.value = dragOffsetY(totalY);
           dragScale.value = dragScaleFor(
             dragX.value,
             dragY.value,
@@ -2385,6 +2408,8 @@ export function SharedTransitionProvider({
       gestureCaptureReady,
       gestureCommitIntent,
       gestureDistance,
+      gestureOriginX,
+      gestureOriginY,
       gestureProgress,
       gestureReleaseVelocity,
       gestureSettleDuration,

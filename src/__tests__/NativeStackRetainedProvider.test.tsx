@@ -30,6 +30,28 @@ const mockPanHandlers: Record<
 let mockAnimatedReactionHandler:
   | ((value: number, previous: number | null) => void)
   | undefined;
+/**
+ * Distance every fixture below moves the finger before the grab is recognised
+ * (touch-down at absoluteY 100, first move to 420).
+ */
+const GRAB_TRAVEL = 320;
+
+/**
+ * Drive an ACTIVE pan to a total displacement measured from touch-down.
+ *
+ * `onUpdate` translations are activation-relative, not touch-down-relative:
+ * UIKit zeroes a pan's translation as it enters Began, which for a
+ * manual-activation pan is the instant the grab is recognised (RNGH does the
+ * same explicitly for its custom-criteria path, RNPanHandler.m). The provider
+ * re-adds the travel the grab already consumed — see gestureOriginX/Y — so
+ * these tests keep talking in total travel and this helper converts.
+ */
+function panUpdateTo(totalFromTouchDown: number, grabTravel = GRAB_TRAVEL) {
+  mockPanHandlers.onUpdate?.({
+    translationY: totalFromTouchDown - grabTravel,
+  });
+}
+
 let mockDeferUIWork = false;
 let mockPendingUIWork: (() => void)[] = [];
 let mockDeferJSWork = false;
@@ -704,10 +726,48 @@ describe("retained interactive card lifecycle", () => {
     expect(coordinator!.progress.value).toBe(0.4);
 
     act(() => {
-      mockPanHandlers.onUpdate?.({ translationY: 360 });
+      panUpdateTo(360);
     });
     expect(coordinator!.gestureProgress.value).toBe(0.45);
     expect(coordinator!.progress.value).toBeCloseTo(0.45);
+
+    act(() => {
+      mockPanHandlers.onEnd?.({ velocityY: 0 });
+    });
+    expect(close).toHaveBeenCalledTimes(1);
+
+    act(() => tree.unmount());
+  });
+
+  it("does not walk the card backwards on the first update after the grab", async () => {
+    const { close, tree } = await createPrearmedGestureFixture();
+
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 420 }] },
+        { activate: jest.fn(), fail: jest.fn() }
+      );
+      mockDeferUIWork = false;
+      flushMockUIWork();
+    });
+    // The grab hands the card the travel it took to recognise the drag.
+    expect(coordinator!.gestureProgress.value).toBe(0.4);
+    expect(coordinator!.dragY.value).toBe(GRAB_TRAVEL);
+
+    // The finger then moves 5pt further. onUpdate reports 5 — measured from
+    // the activation point, because UIKit zeroed the pan's translation as it
+    // entered Began. Reading that as an absolute position drops the 320pt the
+    // grab already consumed and snaps the card back to the top of the screen:
+    // a visible backwards jolt at the start of every dismiss.
+    act(() => {
+      panUpdateTo(GRAB_TRAVEL + 5);
+    });
+    expect(coordinator!.dragY.value).toBe(GRAB_TRAVEL + 5);
+    expect(coordinator!.gestureProgress.value).toBeCloseTo(325 / 800);
+    expect(coordinator!.progress.value).toBeCloseTo(325 / 800);
 
     act(() => {
       mockPanHandlers.onEnd?.({ velocityY: 0 });
@@ -752,7 +812,7 @@ describe("retained interactive card lifecycle", () => {
       mockPanHandlers.onTouchesDown?.({
         allTouches: [{ absoluteX: 300, absoluteY: 500 }],
       });
-      mockPanHandlers.onUpdate?.({ translationY: 360 });
+      panUpdateTo(360);
     });
     expect(coordinator!.gestureProgress.value).toBe(0.45);
 
@@ -799,7 +859,7 @@ describe("retained interactive card lifecycle", () => {
       expect(mockPendingJSWork.length).toBeGreaterThan(0);
 
       act(() => {
-        mockPanHandlers.onUpdate?.({ translationY: translationY + 80 });
+        panUpdateTo(translationY + 80, translationY);
       });
       expect(coordinator!.progress.value).toBe(target);
 
@@ -985,7 +1045,7 @@ describe("retained interactive card lifecycle", () => {
     expect(coordinator!.progress.value).toBeCloseTo(0.4);
 
     act(() => {
-      mockPanHandlers.onUpdate?.({ translationY: 400 });
+      panUpdateTo(400);
     });
     expect(coordinator!.progress.value).toBeCloseTo(0.5);
 
@@ -3172,7 +3232,7 @@ describe("interruptible opens (settle-window conversion)", () => {
     expect(coordinator!.progress.value).toBeCloseTo(0.4);
 
     act(() => {
-      mockPanHandlers.onUpdate?.({ translationY: 400 });
+      panUpdateTo(400);
     });
     expect(coordinator!.progress.value).toBeCloseTo(0.5);
 
