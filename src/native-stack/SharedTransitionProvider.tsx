@@ -3052,13 +3052,19 @@ export function SharedTransitionProvider({
         // motion. Ordinary shared endpoints still conceal START.
         concealStart={element.kind !== "backdrop"}
         concealEnd={element.kind !== "backdrop"}
-        // A plane that is only re-parking a retained capture must not paint.
-        // Its geometry and content match the live view exactly, so the clone
-        // is invisible — EXCEPT for its shadow, which is synthesized on top
-        // of the real one and composites to roughly double the darkness for
-        // the length of every idle refresh. Nothing conceals the live view
-        // during a refresh, so hiding the plane costs nothing.
-        style={prearmOwned ? styles.hidden : undefined}
+        // A plane paints only while a SESSION is animating it.
+        //
+        // Prearm and dormant planes are both parked on a retained capture
+        // whose geometry matches the live view, so they contribute nothing but
+        // a second synthesized shadow composited over the real one. And
+        // "matches the live view" only holds while the live view stays put: a
+        // parked clone is positioned in window coordinates and does not
+        // scroll, so the moment its screen moves under it — a scroll, a
+        // rubber-band, a late inset — the clone stays behind and reads as a
+        // second, frozen copy of the card sitting on the page. Nothing
+        // conceals the live view while a plane is parked, so hiding it costs
+        // nothing.
+        style={sessionOwned ? undefined : styles.hidden}
         start={element.start}
         end={element.end ?? undefined}
         animation={
