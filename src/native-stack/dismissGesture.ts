@@ -22,6 +22,22 @@ export const DEFAULT_DRAG_SCALE_FLOOR = 0.86;
 const DRAG_UPWARD_RESISTANCE = 0.35;
 
 /**
+ * How much longer a committing release runs than the flight it joins.
+ *
+ * The session's duration is sized for the automatic flight — card rect to full
+ * screen and back. A committing RELEASE has further to go than that: the card
+ * starts wherever the finger left it, so the drag's residual (~500pt in
+ * testing) rides on top of the flight's own path. Driving the longer journey
+ * on the shorter clock just makes it proportionally faster, which is what the
+ * kick at the hand-off was.
+ *
+ * Measured over three dismisses, stretching the clock by this factor took the
+ * hand-off from 1433pt/s to 672pt/s and the peak from -2211pt/s to -1666pt/s,
+ * with the visible motion landing in ~300ms rather than a violent ~180ms.
+ */
+const COMMIT_RELEASE_CLOCK_STRETCH = 1.4;
+
+/**
  * Vertical offset of the free-body drag. Downward travel is one-to-one with the
  * finger; upward travel is rubber-banded.
  */
@@ -190,6 +206,100 @@ export function settleInteractiveDismissProgress(
       if (finished) runOnJS(onComplete)(commit);
     },
   });
+}
+
+/**
+ * Commit release: one clock, one spring, one shape.
+ *
+ * A committing release is the one case where the card's two channels FIGHT.
+ * The scene composes `dragY + target.y * cardProgress`, and on a commit the
+ * drag unwinds upward (~500pt) while the flight pulls downward (~175pt); what
+ * you see is the small residual of two much larger opposing motions. Running
+ * them as independent springs — worse, on two different clocks, through the
+ * `progress * (1 - dragHold)` product — meant every timing mismatch between
+ * them landed straight in the visible motion. Measured: the card swung from
+ * +161pt/s (following the finger) to -1354pt/s in a single frame, peaking at
+ * -2211pt/s, with the drag channel alone hitting -4140pt/s.
+ *
+ * So the commit drives ONE normalized clock and derives every channel from it
+ * (see the settle reaction in the provider). The channels can no longer
+ * disagree, because there is only one thing moving.
+ *
+ * A CANCEL deliberately keeps the old path: `cardProgress` stays ~0 with
+ * nothing to fly to, so the motion is the single `dragY` spring and is already
+ * smooth by construction.
+ */
+export function settleCoupledDismissCommit(
+  settleU: SharedValue<number>,
+  settleActive: SharedValue<number>,
+  settleFromX: SharedValue<number>,
+  settleFromY: SharedValue<number>,
+  settleFromScale: SharedValue<number>,
+  settleFromProgress: SharedValue<number>,
+  dragX: SharedValue<number>,
+  dragY: SharedValue<number>,
+  dragScale: SharedValue<number>,
+  dragHold: SharedValue<number>,
+  gestureProgress: SharedValue<number>,
+  progress: SharedValue<number>,
+  interactiveReady: SharedValue<number>,
+  velocity: number,
+  duration: number,
+  reduceMotion: ReduceMotion,
+  onComplete: (commit: boolean) => void
+) {
+  "worklet";
+  const current = unitProgress(
+    interactiveReady.value === 1 ? progress.value : gestureProgress.value
+  );
+  interactiveReady.value = 0;
+  cancelAnimation(progress);
+  cancelAnimation(dragX);
+  cancelAnimation(dragY);
+  cancelAnimation(dragScale);
+  cancelAnimation(dragHold);
+  cancelAnimation(settleU);
+  // Freeze the release pose; the reaction interpolates every channel out of it.
+  settleFromX.value = dragX.value;
+  settleFromY.value = dragY.value;
+  settleFromScale.value = dragScale.value;
+  settleFromProgress.value = current;
+  progress.value = current;
+  settleU.value = 0;
+  settleActive.value = 1;
+  const settleDuration = Math.max(
+    120,
+    Math.round(
+      (Number.isFinite(duration) ? Math.max(0, duration) : 0) *
+        COMMIT_RELEASE_CLOCK_STRETCH
+    )
+  );
+  settleU.value = withSpring(
+    1,
+    {
+      duration: settleDuration,
+      dampingRatio: 1,
+      overshootClamping: true,
+      // Normalized progress units per second, the same space `u` lives in, so
+      // the release still inherits the finger rather than kinking at hand-off.
+      velocity: Number.isFinite(velocity) ? velocity : 0,
+      reduceMotion,
+    },
+    (finished) => {
+      "worklet";
+      settleActive.value = 0;
+      if (!finished) return;
+      // Land every channel exactly. A spring settles to a threshold, not to
+      // its target, so without this the card can rest a fraction off its row
+      // and `progress` a hair under 1.
+      dragX.value = 0;
+      dragY.value = 0;
+      dragScale.value = 1;
+      dragHold.value = 0;
+      progress.value = 1;
+      runOnJS(onComplete)(true);
+    }
+  );
 }
 
 /**

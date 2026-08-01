@@ -86,6 +86,31 @@ export function sameNode(
  * Mutable host registry with ownership tokens. The transition session only ever
  * receives immutable snapshots, so late ref cleanup cannot remove a newer mount.
  */
+/**
+ * Two owners can hold the same id at once without anything being wrong.
+ *
+ * React does not promise to unmount the outgoing instance before mounting the
+ * incoming one: a keyed remount, or a list reorder that reuses a subtree, runs
+ * the new ref callback FIRST and the old cleanup second. For that window both
+ * instances are registered. Throwing there took the whole app down for
+ * ordinary reconciliation — an "id is used twice" red box on a screen whose
+ * only crime was re-keying a row.
+ *
+ * The newest registration wins, which is exactly what the removal paths here
+ * already assume: they no-op when a stale owner unregisters, precisely so the
+ * late cleanup cannot revoke the live instance. Registration now agrees with
+ * them. A genuine collision — two mounted components really claiming one id —
+ * still gets a warning, and degrades to the last one registered instead of
+ * taking the screen with it.
+ */
+function reportDuplicateOwner(what: string) {
+  console.warn(
+    `[shared-element] ${what} was registered by two owners at once. ` +
+      "Taking the newest. If this is not a remount, two mounted components " +
+      "are claiming the same id."
+  );
+}
+
 export class SharedElementRegistry {
   private readonly routes = new Map<string, RouteRegistration>();
 
@@ -110,7 +135,7 @@ export class SharedElementRegistry {
     const route = this.route(routeId);
     const next = exactNode(node);
     if (route.scene && route.scene.owner !== owner) {
-      throw new Error(`Duplicate shared transition scene: ${routeId}`);
+      reportDuplicateOwner(`scene "${routeId}"`);
     }
     if (route.scene && sameNode(route.scene.node, next)) return;
     route.scene = { owner, node: next };
@@ -140,9 +165,7 @@ export class SharedElementRegistry {
     const current = route.elements.get(elementId);
     const next = exactNode(node);
     if (current && current.owner !== owner) {
-      throw new Error(
-        `Duplicate shared element id "${elementId}" in scene "${routeId}"`
-      );
+      reportDuplicateOwner(`element "${elementId}" in scene "${routeId}"`);
     }
     if (current && sameNode(current.node, next)) return;
     route.elements.set(elementId, { owner, node: next });

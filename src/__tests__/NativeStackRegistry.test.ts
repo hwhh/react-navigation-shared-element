@@ -39,18 +39,32 @@ describe("native-stack exact node registry", () => {
     ).toThrow("exact Fabric node identity");
   });
 
-  it("prevents duplicate scene and element ownership", () => {
+  it("hands a doubly-owned id to the newest owner instead of throwing", () => {
+    // React runs the incoming ref callback before the outgoing cleanup on a
+    // keyed remount, so both instances are briefly registered. That must not
+    // take the screen down; the live (newest) one wins, and the stale owner's
+    // later cleanup is already a no-op.
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
     const registry = new SharedElementRegistry();
     const first = {};
     const second = {};
+
     registry.registerScene("list", first, node(1_001, 1));
-    expect(() =>
-      registry.registerScene("list", second, node(1_002, 1))
-    ).toThrow("Duplicate shared transition scene");
+    registry.registerScene("list", second, node(1_002, 1));
     registry.registerElement("list", "photo", first, node(1, 1));
-    expect(() =>
-      registry.registerElement("list", "photo", second, node(2, 1))
-    ).toThrow('Duplicate shared element id "photo"');
+    registry.registerElement("list", "photo", second, node(2, 1));
+    expect(warn).toHaveBeenCalledTimes(2);
+
+    // The newest node is the one a flight would fly.
+    expect(registry.snapshot("list")?.ancestor.nodeHandle).toBe(1_002);
+    expect(registry.snapshot("list")?.elements.get("photo")?.nodeHandle).toBe(2);
+
+    // The outgoing instance unmounting afterwards must not revoke either.
+    registry.registerScene("list", first, null);
+    registry.registerElement("list", "photo", first, null);
+    expect(registry.snapshot("list")?.ancestor.nodeHandle).toBe(1_002);
+    expect(registry.snapshot("list")?.elements.get("photo")?.nodeHandle).toBe(2);
+    warn.mockRestore();
   });
 
   it("ignores stale cleanup and preserves the newer generation", () => {

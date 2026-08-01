@@ -52,6 +52,7 @@ import {
   dragOffsetY,
   dragScaleFor,
   resetDragTransform,
+  settleCoupledDismissCommit,
   settleDragTransform,
   settleInteractiveDismissProgress,
   shouldCommitDismiss,
@@ -657,6 +658,22 @@ export function SharedTransitionProvider({
    */
   const dragHold = useSharedValue(0);
   /**
+   * The committing release's single clock, 0 at the moment the finger lifts
+   * and 1 once the card has landed. Every drag channel is derived from it (see
+   * the settle reaction below) so they cannot disagree — the card's visible
+   * motion is the small residual of two large opposing channels, and giving
+   * them independent springs put every timing mismatch straight into the
+   * thumb. `settleActive` is the ownership flag: while it is 1 the reaction
+   * owns the drag channels and `progress`, and anything that takes the card
+   * back (a re-grab, teardown) must clear it.
+   */
+  const settleU = useSharedValue(0);
+  const settleActive = useSharedValue(0);
+  const settleFromX = useSharedValue(0);
+  const settleFromY = useSharedValue(0);
+  const settleFromScale = useSharedValue(1);
+  const settleFromProgress = useSharedValue(0);
+  /**
    * Where the closing scene lands, and the canvas it travels across. The
    * target is measured once per open (the retained close capture's START
    * endpoint, in overlay coordinates) and published in begin()'s close
@@ -721,6 +738,21 @@ export function SharedTransitionProvider({
   const gestureSettled = useSharedValue(0);
   const gestureActivated = useSharedValue(0);
   /**
+   * How far the finger had already travelled when the pan activated.
+   *
+   * Activation measures from the TOUCH-DOWN point (`touch.absoluteY -
+   * gestureStartY`) and hands the card that offset, so the grab is
+   * finger-synchronous. UIKit then resets a recognizer's translation as it
+   * enters Began — which, for a manual-activation pan, is the moment we
+   * activate — so `event.translationY` in onUpdate measures from the
+   * ACTIVATION point instead. Feeding that straight back drops the activation
+   * slop on the first update and jerks the card backwards by it before the
+   * drag resumes: a visible bounce at the start of every dismiss. Re-adding
+   * the origin keeps one continuous coordinate space across the hand-off.
+   */
+  const gestureOriginX = useSharedValue(0);
+  const gestureOriginY = useSharedValue(0);
+  /**
    * 0 = no dismissible registration: fail the touch immediately so scrolling
    * pays nothing. 1 = ready: a qualifying touch grabs the card. 2 = registered
    * but still settling (the opening flight has not retained its return point
@@ -780,6 +812,29 @@ export function SharedTransitionProvider({
     "worklet";
     return progress.value * (1 - dragHold.value);
   });
+  useAnimatedReaction(
+    () => (settleActive.value === 1 ? settleU.value : -1),
+    (u) => {
+      "worklet";
+      if (u < 0) return;
+      // Every channel is a plain function of u, so the composite can only be
+      // as rough as the single spring driving it.
+      const inv = 1 - u;
+      dragX.value = settleFromX.value * inv;
+      dragY.value = settleFromY.value * inv;
+      dragScale.value = 1 + (settleFromScale.value - 1) * inv;
+      // The flight LEADS the drag inside the shared clock. The channels oppose
+      // each other, so what you see is their residual; let the drag unwind
+      // linearly and it dominates the opening and the card kicks. Squaring the
+      // hold brings cardProgress — and the flight with it — up at twice the
+      // rate early, cancelling the drag's opening acceleration rather than
+      // trailing it. Worth 14% off the peak at the stretched clock (and
+      // nothing at all without it, which is why the two go together).
+      dragHold.value = inv * inv;
+      progress.value =
+        settleFromProgress.value + (1 - settleFromProgress.value) * u;
+    }
+  );
   const reverseCardProgress = useDerivedValue(() => {
     "worklet";
     return 1 - cardProgress.value;
@@ -2149,6 +2204,12 @@ export function SharedTransitionProvider({
           gestureActivated.value = 0;
           gestureCommitIntent.value = -1;
           gestureReleaseVelocity.value = 0;
+          gestureOriginX.value = 0;
+          gestureOriginY.value = 0;
+          // Take the channels back before resetting them, or the settle
+          // reaction keeps writing over the new drag.
+          settleActive.value = 0;
+          cancelAnimation(settleU);
           resetDragTransform(dragX, dragY, dragScale, dragHold);
         })
         .onTouchesMove((event, stateManager) => {
@@ -2220,6 +2281,8 @@ export function SharedTransitionProvider({
                 gestureDistance.value,
                 dragScaleFloorValue.value
               );
+              gestureOriginX.value = deltaX;
+              gestureOriginY.value = deltaY;
               gestureActivated.value = 1;
               stateManager.activate();
               runOnJS(beginRegisteredDismiss)();
@@ -2257,23 +2320,27 @@ export function SharedTransitionProvider({
         })
         .onUpdate((event) => {
           "worklet";
-          const translation = Math.max(0, event.translationY);
+          // Both channels are re-based onto the touch-down origin the grab
+          // used; see gestureOriginX/Y.
+          const totalX = event.translationX + gestureOriginX.value;
+          const totalY = event.translationY + gestureOriginY.value;
+          const translation = Math.max(0, totalY);
           const next = dismissProgress(
             gestureActivationAxis.value === 1
-              ? Math.hypot(event.translationX, translation)
+              ? Math.hypot(totalX, translation)
               : translation,
             gestureDistance.value
           );
           gestureTranslationY.value = translation;
-          gestureTranslationX.value = event.translationX;
+          gestureTranslationX.value = totalX;
           gestureProgress.value = next;
           // The card follows the finger in two dimensions. `progress` keeps
           // tracking the downward channel only: it drives the scene backdrop,
           // and how far the source scene has been revealed is a question about
           // dismiss intent, not about how far sideways the card was carried.
           dragHold.value = 1;
-          dragX.value = dragOffsetX(event.translationX);
-          dragY.value = dragOffsetY(event.translationY);
+          dragX.value = dragOffsetX(totalX);
+          dragY.value = dragOffsetY(totalY);
           dragScale.value = dragScaleFor(
             dragX.value,
             dragY.value,
@@ -2309,28 +2376,52 @@ export function SharedTransitionProvider({
           gestureCommitIntent.value = commit ? 1 : 0;
           gestureReleaseVelocity.value = velocity;
           runOnJS(settleRegisteredDismiss)(commit, velocity);
-          // Both channels start on the same frame with the same spring, so the
-          // card sheds its drag exactly as fast as it rejoins the flight.
-          settleDragTransform(
-            dragX,
-            dragY,
-            dragScale,
-            dragHold,
-            event.velocityX,
-            event.velocityY,
-            gestureSettleDuration.value,
-            gestureSettleReduceMotion.value
-          );
-          settleInteractiveDismissProgress(
-            gestureProgress,
-            progress,
-            interactiveReady,
-            commit,
-            velocity,
-            gestureSettleDuration.value,
-            gestureSettleReduceMotion.value,
-            completeInteractiveSettlement
-          );
+          if (commit) {
+            // The card is flying to the source rect: drag and flight oppose
+            // each other, so they share one clock.
+            settleCoupledDismissCommit(
+              settleU,
+              settleActive,
+              settleFromX,
+              settleFromY,
+              settleFromScale,
+              settleFromProgress,
+              dragX,
+              dragY,
+              dragScale,
+              dragHold,
+              gestureProgress,
+              progress,
+              interactiveReady,
+              velocity,
+              gestureSettleDuration.value,
+              gestureSettleReduceMotion.value,
+              completeInteractiveSettlement
+            );
+          } else {
+            // A cancel has nothing to fly to — cardProgress stays ~0, so this
+            // is the single dragY spring and is smooth as it stands.
+            settleDragTransform(
+              dragX,
+              dragY,
+              dragScale,
+              dragHold,
+              event.velocityX,
+              event.velocityY,
+              gestureSettleDuration.value,
+              gestureSettleReduceMotion.value
+            );
+            settleInteractiveDismissProgress(
+              gestureProgress,
+              progress,
+              interactiveReady,
+              commit,
+              velocity,
+              gestureSettleDuration.value,
+              gestureSettleReduceMotion.value,
+              completeInteractiveSettlement
+            );
+          }
         })
         .onFinalize(() => {
           "worklet";
@@ -2385,8 +2476,16 @@ export function SharedTransitionProvider({
       gestureCaptureReady,
       gestureCommitIntent,
       gestureDistance,
+      gestureOriginX,
+      gestureOriginY,
       gestureProgress,
       gestureReleaseVelocity,
+      settleActive,
+      settleFromProgress,
+      settleFromScale,
+      settleFromX,
+      settleFromY,
+      settleU,
       gestureSettleDuration,
       gestureSettleReduceMotion,
       gestureSettled,
@@ -2953,13 +3052,19 @@ export function SharedTransitionProvider({
         // motion. Ordinary shared endpoints still conceal START.
         concealStart={element.kind !== "backdrop"}
         concealEnd={element.kind !== "backdrop"}
-        // A plane that is only re-parking a retained capture must not paint.
-        // Its geometry and content match the live view exactly, so the clone
-        // is invisible — EXCEPT for its shadow, which is synthesized on top
-        // of the real one and composites to roughly double the darkness for
-        // the length of every idle refresh. Nothing conceals the live view
-        // during a refresh, so hiding the plane costs nothing.
-        style={prearmOwned ? styles.hidden : undefined}
+        // A plane paints only while a SESSION is animating it.
+        //
+        // Prearm and dormant planes are both parked on a retained capture
+        // whose geometry matches the live view, so they contribute nothing but
+        // a second synthesized shadow composited over the real one. And
+        // "matches the live view" only holds while the live view stays put: a
+        // parked clone is positioned in window coordinates and does not
+        // scroll, so the moment its screen moves under it — a scroll, a
+        // rubber-band, a late inset — the clone stays behind and reads as a
+        // second, frozen copy of the card sitting on the page. Nothing
+        // conceals the live view while a plane is parked, so hiding it costs
+        // nothing.
+        style={sessionOwned ? undefined : styles.hidden}
         start={element.start}
         end={element.end ?? undefined}
         animation={
