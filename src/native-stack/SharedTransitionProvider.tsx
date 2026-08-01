@@ -52,6 +52,7 @@ import {
   dragOffsetY,
   dragScaleFor,
   resetDragTransform,
+  settleCoupledDismissCommit,
   settleDragTransform,
   settleInteractiveDismissProgress,
   shouldCommitDismiss,
@@ -657,6 +658,22 @@ export function SharedTransitionProvider({
    */
   const dragHold = useSharedValue(0);
   /**
+   * The committing release's single clock, 0 at the moment the finger lifts
+   * and 1 once the card has landed. Every drag channel is derived from it (see
+   * the settle reaction below) so they cannot disagree — the card's visible
+   * motion is the small residual of two large opposing channels, and giving
+   * them independent springs put every timing mismatch straight into the
+   * thumb. `settleActive` is the ownership flag: while it is 1 the reaction
+   * owns the drag channels and `progress`, and anything that takes the card
+   * back (a re-grab, teardown) must clear it.
+   */
+  const settleU = useSharedValue(0);
+  const settleActive = useSharedValue(0);
+  const settleFromX = useSharedValue(0);
+  const settleFromY = useSharedValue(0);
+  const settleFromScale = useSharedValue(1);
+  const settleFromProgress = useSharedValue(0);
+  /**
    * Where the closing scene lands, and the canvas it travels across. The
    * target is measured once per open (the retained close capture's START
    * endpoint, in overlay coordinates) and published in begin()'s close
@@ -795,6 +812,29 @@ export function SharedTransitionProvider({
     "worklet";
     return progress.value * (1 - dragHold.value);
   });
+  useAnimatedReaction(
+    () => (settleActive.value === 1 ? settleU.value : -1),
+    (u) => {
+      "worklet";
+      if (u < 0) return;
+      // Every channel is a plain function of u, so the composite can only be
+      // as rough as the single spring driving it.
+      const inv = 1 - u;
+      dragX.value = settleFromX.value * inv;
+      dragY.value = settleFromY.value * inv;
+      dragScale.value = 1 + (settleFromScale.value - 1) * inv;
+      // The flight LEADS the drag inside the shared clock. The channels oppose
+      // each other, so what you see is their residual; let the drag unwind
+      // linearly and it dominates the opening and the card kicks. Squaring the
+      // hold brings cardProgress — and the flight with it — up at twice the
+      // rate early, cancelling the drag's opening acceleration rather than
+      // trailing it. Worth 14% off the peak at the stretched clock (and
+      // nothing at all without it, which is why the two go together).
+      dragHold.value = inv * inv;
+      progress.value =
+        settleFromProgress.value + (1 - settleFromProgress.value) * u;
+    }
+  );
   const reverseCardProgress = useDerivedValue(() => {
     "worklet";
     return 1 - cardProgress.value;
@@ -2166,6 +2206,10 @@ export function SharedTransitionProvider({
           gestureReleaseVelocity.value = 0;
           gestureOriginX.value = 0;
           gestureOriginY.value = 0;
+          // Take the channels back before resetting them, or the settle
+          // reaction keeps writing over the new drag.
+          settleActive.value = 0;
+          cancelAnimation(settleU);
           resetDragTransform(dragX, dragY, dragScale, dragHold);
         })
         .onTouchesMove((event, stateManager) => {
@@ -2332,28 +2376,52 @@ export function SharedTransitionProvider({
           gestureCommitIntent.value = commit ? 1 : 0;
           gestureReleaseVelocity.value = velocity;
           runOnJS(settleRegisteredDismiss)(commit, velocity);
-          // Both channels start on the same frame with the same spring, so the
-          // card sheds its drag exactly as fast as it rejoins the flight.
-          settleDragTransform(
-            dragX,
-            dragY,
-            dragScale,
-            dragHold,
-            event.velocityX,
-            event.velocityY,
-            gestureSettleDuration.value,
-            gestureSettleReduceMotion.value
-          );
-          settleInteractiveDismissProgress(
-            gestureProgress,
-            progress,
-            interactiveReady,
-            commit,
-            velocity,
-            gestureSettleDuration.value,
-            gestureSettleReduceMotion.value,
-            completeInteractiveSettlement
-          );
+          if (commit) {
+            // The card is flying to the source rect: drag and flight oppose
+            // each other, so they share one clock.
+            settleCoupledDismissCommit(
+              settleU,
+              settleActive,
+              settleFromX,
+              settleFromY,
+              settleFromScale,
+              settleFromProgress,
+              dragX,
+              dragY,
+              dragScale,
+              dragHold,
+              gestureProgress,
+              progress,
+              interactiveReady,
+              velocity,
+              gestureSettleDuration.value,
+              gestureSettleReduceMotion.value,
+              completeInteractiveSettlement
+            );
+          } else {
+            // A cancel has nothing to fly to — cardProgress stays ~0, so this
+            // is the single dragY spring and is smooth as it stands.
+            settleDragTransform(
+              dragX,
+              dragY,
+              dragScale,
+              dragHold,
+              event.velocityX,
+              event.velocityY,
+              gestureSettleDuration.value,
+              gestureSettleReduceMotion.value
+            );
+            settleInteractiveDismissProgress(
+              gestureProgress,
+              progress,
+              interactiveReady,
+              commit,
+              velocity,
+              gestureSettleDuration.value,
+              gestureSettleReduceMotion.value,
+              completeInteractiveSettlement
+            );
+          }
         })
         .onFinalize(() => {
           "worklet";
@@ -2412,6 +2480,12 @@ export function SharedTransitionProvider({
       gestureOriginY,
       gestureProgress,
       gestureReleaseVelocity,
+      settleActive,
+      settleFromProgress,
+      settleFromScale,
+      settleFromX,
+      settleFromY,
+      settleU,
       gestureSettleDuration,
       gestureSettleReduceMotion,
       gestureSettled,
