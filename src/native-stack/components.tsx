@@ -21,6 +21,14 @@ export type SharedTransitionSceneProps = React.PropsWithChildren<{
   style?: StyleProp<ViewStyle>;
 }>;
 
+/**
+ * Window of `cardProgress` over which the closing scene's CONTENT fades out.
+ * Early and quick: the container keeps travelling, but it is empty well before
+ * it reaches the card, so the two layouts never share the screen.
+ */
+const CONTENT_FADE_START = 0.1;
+const CONTENT_FADE_END = 0.55;
+
 export function SharedTransitionScene({
   routeKey,
   style,
@@ -171,6 +179,17 @@ export function SharedTransitionScene({
   // Content inside the shrinking window: eases toward the card's width scale
   // with its top edge tracking the window top and centers aligned, so the
   // hero region stays framed while lower content is clipped away.
+  //
+  // It also fades out EARLY, and this is the whole trick of the landing. The
+  // scene's own surface and the card it lands on are both a white rounded rect
+  // with a shadow, so handing one to the other is invisible. Their CONTENTS
+  // are not alike at all — a centred hero on one side, a left-aligned row with
+  // avatars and a right-aligned amount on the other. Leaving both lit while
+  // the scene's opacity falls (which it only starts doing at 0.75) put that
+  // mismatch on screen exactly at the landing, where the eye already is: two
+  // copies of the same expense in two different layouts, each with a shadow.
+  // Emptying the container first lets the last stretch of the flight be a
+  // plain surface settling onto a plain surface.
   const contentTravelStyle = useAnimatedStyle(
     traveling
       ? (): ViewStyle => {
@@ -188,6 +207,7 @@ export function SharedTransitionScene({
               top: 0,
               width: "100%" as const,
               height: "100%" as const,
+              opacity: 1,
               transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }],
             };
           }
@@ -201,6 +221,11 @@ export function SharedTransitionScene({
             top: 0,
             width,
             height,
+            opacity:
+              1 -
+              unitProgress(
+                (q - CONTENT_FADE_START) / (CONTENT_FADE_END - CONTENT_FADE_START)
+              ),
             transform: [
               { translateX: (windowWidth - width) / 2 },
               { translateY: -(height * (1 - scale)) / 2 },
@@ -216,6 +241,7 @@ export function SharedTransitionScene({
             top: 0,
             width: "100%" as const,
             height: "100%" as const,
+            opacity: 1,
             transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }],
           };
         },
