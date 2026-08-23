@@ -13,6 +13,13 @@ import type {
 
 export type CoordinatorContextValue = {
   begin: (request: SharedTransitionRequest) => boolean;
+  /** Cancel the active automatic open before invoking its app-owned removal. */
+  cancelOpen: (
+    action: SharedTransitionRequest["action"],
+    fallback?: SharedTransitionRequest["fallback"]
+  ) => boolean;
+  /** Internal handoff from a provider-owned abort to the route removal hook. */
+  consumeRemovalBypass: (routeId: string) => boolean;
   canBeginInteractive: (request: SharedTransitionRequest) => boolean;
   /** Velocity is normalized transition progress per second. */
   settleInteractive: (commit: boolean, velocity?: number) => boolean;
@@ -107,6 +114,7 @@ export type SharedTransitionSceneRole =
 export type SharedTransitionController = Pick<
   CoordinatorContextValue,
   | "begin"
+  | "cancelOpen"
   | "canBeginInteractive"
   | "settleInteractive"
   | "deferUntilIdle"

@@ -9,6 +9,7 @@ import {
 } from "../native-stack/navigationGate";
 import { nodeIdentity } from "../native-stack/registry";
 import {
+  canAbortOpenSession,
   canClearCompletedSession,
   canInterruptOpenSession,
   captureInactivityMilestone,
@@ -1154,6 +1155,127 @@ describe("native-stack shared transition state machine", () => {
 
     immediateNavigationCallback({ action }, true)();
     expect(action).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("active open aborts", () => {
+  function activeOpen(
+    phase: "waiting-destination" | "ready" | "animating"
+  ): SharedTransitionSession {
+    return {
+      ...session("open", true),
+      active: true,
+      navigation: "action",
+      phase,
+      elements: session("open", true).elements.map((element) => ({
+        ...element,
+        startReady: true,
+        endReady: phase !== "waiting-destination",
+        ready: phase !== "waiting-destination",
+        restored: false,
+      })),
+    };
+  }
+
+  it.each(["waiting-destination", "ready", "animating"] as const)(
+    "restores a navigated automatic open from %s",
+    (phase) => {
+      const open = activeOpen(phase);
+      expect(canAbortOpenSession(open)).toBe(true);
+
+      const result = reduce(
+        { session: open },
+        {
+          type: "abort-open",
+          sessionId: open.id,
+          requestInteraction: "automatic",
+        }
+      );
+
+      expect(result.session).toMatchObject({
+        active: false,
+        direction: "open",
+        outcome: "cancelled",
+        phase: "restoring",
+      });
+      expect(
+        result.session!.elements.every((element) => !element.restored)
+      ).toBe(true);
+      expect(
+        reduce(result, { type: "finish-motion", sessionId: open.id })
+      ).toBe(result);
+    }
+  );
+
+  it("accepts the native endpoint generation that an early abort actually restored", () => {
+    const open = activeOpen("waiting-destination");
+    let state = reduce(
+      { session: open },
+      {
+        type: "abort-open",
+        sessionId: open.id,
+        requestInteraction: "automatic",
+      }
+    );
+    const absentEnd = { nodeHandle: 0, surfaceId: 0, mountGeneration: 0 };
+
+    state = event(state, 0, "restored", { endNode: absentEnd });
+    expect(state.session?.elements[0].restored).toBe(true);
+    state = event(state, 1, "restored", { endNode: absentEnd });
+    expect(state.session?.phase).toBe("complete");
+  });
+
+  it("keeps restoration identity strict after the destination was captured", () => {
+    const open = activeOpen("ready");
+    const state = reduce(
+      { session: open },
+      {
+        type: "abort-open",
+        sessionId: open.id,
+        requestInteraction: "automatic",
+      }
+    );
+
+    expect(
+      event(state, 0, "restored", {
+        endNode: { nodeHandle: 0, surfaceId: 0, mountGeneration: 0 },
+      })
+    ).toBe(state);
+  });
+
+  it("refuses non-automatic requests and sessions outside the active window", () => {
+    const open = activeOpen("animating");
+    expect(
+      reduce(
+        { session: open },
+        {
+          type: "abort-open",
+          sessionId: open.id,
+          requestInteraction: "interactive",
+        }
+      ).session
+    ).toBe(open);
+
+    for (const current of [
+      { ...open, phase: "capturing-backdrop" as const },
+      { ...open, phase: "restoring" as const, active: false },
+      { ...open, phase: "complete" as const, active: false },
+      { ...open, direction: "close" as const },
+      { ...open, navigation: "pending" as const },
+      { ...open, failure: { code: "capture-failed", message: "failed" } },
+    ]) {
+      expect(canAbortOpenSession(current)).toBe(false);
+      expect(
+        reduce(
+          { session: current },
+          {
+            type: "abort-open",
+            sessionId: current.id,
+            requestInteraction: "automatic",
+          }
+        ).session
+      ).toBe(current);
+    }
   });
 });
 

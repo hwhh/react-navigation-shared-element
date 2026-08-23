@@ -90,6 +90,11 @@ export type SharedTransitionAction =
   | { type: "degrade-missing-destination"; sessionId: number }
   | { type: "finish-motion"; sessionId: number }
   | { type: "cancel-motion"; sessionId: number }
+  | {
+      type: "abort-open";
+      sessionId: number;
+      requestInteraction: SharedTransitionInteraction;
+    }
   | { type: "destination-revealed"; sessionId: number }
   | {
       type: "fail";
@@ -179,6 +184,21 @@ export function canInterruptOpenSession(
     session.elements.every(
       (element) => element.kind === "backdrop" || element.end != null
     )
+  );
+}
+
+/** True while a navigated automatic opening can be cancelled to its source. */
+export function canAbortOpenSession(session: SharedTransitionSession): boolean {
+  return (
+    session.direction === "open" &&
+    !session.retained &&
+    session.active &&
+    (session.phase === "waiting-destination" ||
+      session.phase === "ready" ||
+      session.phase === "animating") &&
+    session.failure == null &&
+    session.outcome === "pending" &&
+    (session.navigation === "action" || session.navigation === "fallback")
   );
 }
 
@@ -418,6 +438,20 @@ function lifecycleMatches(
   return sameIdentity(expectedEnd, event.endNode);
 }
 
+function restorationMatches(
+  session: SharedTransitionSession,
+  element: SessionElement,
+  event: SharedTransitionLifecycle
+) {
+  if (lifecycleMatches(element, event)) return true;
+  return (
+    session.direction === "open" &&
+    session.outcome === "cancelled" &&
+    !element.endReady &&
+    sameIdentity(nodeIdentity(element.start.node), event.startNode)
+  );
+}
+
 export function normalizeTransitionElements(
   elements: readonly SharedTransitionElement[]
 ): readonly ResolvedSharedTransitionElement[] {
@@ -549,6 +583,27 @@ export function sharedTransitionReducer(
   const session = state.session;
   if (!session || action.sessionId !== session.id) return state;
 
+  if (action.type === "abort-open") {
+    if (
+      action.requestInteraction !== "automatic" ||
+      !canAbortOpenSession(session)
+    ) {
+      return state;
+    }
+    return {
+      session: {
+        ...session,
+        phase: "restoring",
+        active: false,
+        outcome: "cancelled",
+        elements: session.elements.map((element) => ({
+          ...element,
+          restored: false,
+        })),
+      },
+    };
+  }
+
   if (action.type === "sync-destination") {
     if (session.phase === "restoring" || session.phase === "complete") {
       return state;
@@ -617,7 +672,13 @@ export function sharedTransitionReducer(
       // renderer deliberately kept inactive behind an earlier barrier.
       return state;
     }
-    if (!lifecycleMatches(current, action.event)) return state;
+    if (
+      action.event.phase === "restored"
+        ? !restorationMatches(session, current, action.event)
+        : !lifecycleMatches(current, action.event)
+    ) {
+      return state;
+    }
     if (action.event.phase === "capture-failed") {
       if (session.phase === "restoring" || session.phase === "complete") {
         return state;

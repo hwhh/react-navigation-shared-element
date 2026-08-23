@@ -91,7 +91,8 @@ consumers do not install a second navigator:
 
 ## Native-stack usage
 
-The coordinator exposes `Provider`, `Scene`, `SharedElement`, `useSharedTransition`, generic removal/publication hooks,
+The coordinator exposes `Provider`, `Scene`, `SharedElement`, `useSharedTransition` (including provider-shield
+`cancelOpen`), generic removal/publication hooks,
 and native-stack option helpers. It captures foreground sources before their
 owning surfaces, then retains a committed native scene-hierarchy capture before
 dispatching an open. That single source-residual capture and all shared

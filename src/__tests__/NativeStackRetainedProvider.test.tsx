@@ -3070,6 +3070,185 @@ describe("retained interactive card lifecycle", () => {
   });
 });
 
+describe("active open aborts", () => {
+  afterEach(() => {
+    mockDeferJSWork = false;
+    flushMockJSWork();
+    mockDeferUIWork = false;
+    flushMockUIWork();
+  });
+
+  async function openToWaitingDestination() {
+    const open = jest.fn();
+    const close = jest.fn();
+    const listSceneOwner = {};
+    const listCardOwner = {};
+    const detailSceneOwner = {};
+    const detailCardOwner = {};
+    let tree!: ReactTestRenderer;
+
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider
+          inputShieldOverlay={React.createElement("DismissOverlay", {
+            testID: "dismiss-overlay",
+          })}
+          reducedMotion="never"
+        >
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+    act(() => {
+      coordinator!.registerScene("list", listSceneOwner, listScene);
+      coordinator!.registerElement("list", "card", listCardOwner, listCard);
+      expect(
+        coordinator!.begin({
+          direction: "open",
+          fromRoute: "list",
+          toRoute: "detail",
+          elements: ["card"],
+          action: open,
+        })
+      ).toBe(true);
+    });
+
+    const card = transitions(tree.root).find(
+      (transition) =>
+        transition.props.active && transition.props.start.node === listCard
+    )!;
+    const cardId = card.props.transitionId;
+    await lifecycle(card, "start-ready");
+    const backdrop = transitions(tree.root).find(
+      (transition) =>
+        transition.props.active && transition.props.start.node === rootSnapshot
+    )!;
+    const backdropId = backdrop.props.transitionId;
+    await lifecycle(backdrop, "ready");
+    expect(open).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      coordinator!.registerScene("detail", detailSceneOwner, detailScene);
+      coordinator!.registerElement(
+        "detail",
+        "card",
+        detailCardOwner,
+        detailCard
+      );
+    });
+    expect(coordinator!.phase).toBe("waiting-destination");
+    expect(tree.root.findByProps({ testID: "dismiss-overlay" })).toBeDefined();
+
+    return {
+      backdropId,
+      cardId,
+      close,
+      closeRequest: {
+        direction: "close" as const,
+        fromRoute: "detail",
+        toRoute: "list",
+        elements: ["card"] as const,
+        action: close,
+      },
+      detailSceneOwner,
+      tree,
+    };
+  }
+
+  it("accepts an early close, restores, and dispatches it exactly once", async () => {
+    const { backdropId, cardId, close, closeRequest, detailSceneOwner, tree } =
+      await openToWaitingDestination();
+
+    act(() => {
+      expect(coordinator!.begin(closeRequest)).toBe(true);
+      expect(coordinator!.begin(closeRequest)).toBe(true);
+    });
+    expect(coordinator!.phase).toBe("restoring");
+    expect(coordinator!.direction).toBe("open");
+    expect(
+      tree.root.findAllByProps({ testID: "dismiss-overlay" })
+    ).toHaveLength(0);
+
+    for (const transitionId of [backdropId, cardId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("complete");
+    expect(close).toHaveBeenCalledTimes(1);
+
+    act(() => coordinator!.registerScene("detail", detailSceneOwner, null));
+    expect(coordinator!.phase).toBe("idle");
+    act(() => tree.unmount());
+  });
+
+  it("lets the provider-owned dismiss abort before the route guard publishes", async () => {
+    const { backdropId, cardId, close, detailSceneOwner, tree } =
+      await openToWaitingDestination();
+
+    act(() => {
+      expect(coordinator!.cancelOpen(close, close)).toBe(true);
+      expect(coordinator!.cancelOpen(close, close)).toBe(true);
+    });
+    expect(coordinator!.phase).toBe("restoring");
+
+    for (const transitionId of [backdropId, cardId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(coordinator!.consumeRemovalBypass("detail")).toBe(true);
+    expect(coordinator!.consumeRemovalBypass("detail")).toBe(false);
+
+    act(() => coordinator!.registerScene("detail", detailSceneOwner, null));
+    expect(coordinator!.phase).toBe("idle");
+    act(() => tree.unmount());
+  });
+
+  it("refuses mismatched and interactive closes while the open owns capture", async () => {
+    const { closeRequest, tree } = await openToWaitingDestination();
+
+    act(() => {
+      expect(
+        coordinator!.begin({ ...closeRequest, toRoute: "elsewhere" })
+      ).toBe(false);
+      expect(
+        coordinator!.begin({ ...closeRequest, interaction: "interactive" })
+      ).toBe(false);
+    });
+    expect(coordinator!.phase).toBe("waiting-destination");
+    expect(closeRequest.action).not.toHaveBeenCalled();
+    act(() => tree.unmount());
+  });
+
+  it("does not navigate if the provider unmounts before restoration", async () => {
+    const { backdropId, cardId, close, closeRequest, tree } =
+      await openToWaitingDestination();
+    act(() => {
+      expect(coordinator!.begin(closeRequest)).toBe(true);
+    });
+    await lifecycle(
+      transitions(tree.root).find(
+        (transition) => transition.props.transitionId === backdropId
+      )!,
+      "restored"
+    );
+    expect(cardId).toBeDefined();
+    expect(coordinator!.phase).toBe("restoring");
+
+    act(() => tree.unmount());
+    expect(close).not.toHaveBeenCalled();
+  });
+});
+
 describe("interruptible opens (settle-window conversion)", () => {
   const previousRequestFrame = globalThis.requestAnimationFrame;
   const previousCancelFrame = globalThis.cancelAnimationFrame;

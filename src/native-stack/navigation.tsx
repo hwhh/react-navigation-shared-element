@@ -107,7 +107,11 @@ function useSharedTransitionRemovalInternal(
   const navigation = useNavigation();
   const isFocused = useIsFocused();
   const { begin, deferUntilIdle } = useSharedTransition();
-  const { invalidateReturnCapsule, registerDismissGesture } = useCoordinator();
+  const {
+    consumeRemovalBypass,
+    invalidateReturnCapsule,
+    registerDismissGesture,
+  } = useCoordinator();
   const { height: windowHeight } = useWindowDimensions();
   const skipNextRemoval = React.useRef(false);
   const dismissOwner = React.useRef({});
@@ -115,17 +119,33 @@ function useSharedTransitionRemovalInternal(
     undefined
   );
   const pendingRemoval = React.useRef<PendingRemoval | undefined>(undefined);
+  const pendingDispatch = React.useRef<NavigationAction | undefined>(undefined);
   const dispatchedActions = React.useRef(new WeakSet<object>());
+  const [removalGuardEnabled, setRemovalGuardEnabled] = React.useState(true);
+  const [removalGuardSettled, setRemovalGuardSettled] = React.useState(false);
   const descriptorKey = removalDescriptorKey(descriptor);
 
-  const dispatchOnce = React.useCallback(
-    (action: NavigationAction) => {
-      if (dispatchedActions.current.has(action)) return;
-      dispatchedActions.current.add(action);
+  const dispatchOnce = React.useCallback((action: NavigationAction) => {
+    if (dispatchedActions.current.has(action)) return;
+    dispatchedActions.current.add(action);
+    pendingDispatch.current = action;
+    setRemovalGuardSettled(false);
+    setRemovalGuardEnabled(false);
+  }, []);
+
+  React.useLayoutEffect(() => {
+    if (!removalGuardSettled) return;
+    const action = pendingDispatch.current;
+    if (!action) return;
+    pendingDispatch.current = undefined;
+    try {
       navigation.dispatch(action);
-    },
-    [navigation]
-  );
+    } finally {
+      // A stale action can leave this route mounted; later removals still need a guard.
+      setRemovalGuardSettled(false);
+      setRemovalGuardEnabled(true);
+    }
+  }, [navigation, removalGuardSettled]);
 
   const cancelPendingRemoval = React.useCallback(() => {
     const pending = pendingRemoval.current;
@@ -197,47 +217,63 @@ function useSharedTransitionRemovalInternal(
     [attemptCoordinatedRemoval, deferUntilIdle, dispatchOnce]
   );
 
-  usePreventRemove(descriptor != null || removalPolicy != null, ({ data }) => {
-    if (skipNextRemoval.current) {
-      skipNextRemoval.current = false;
-      cancelRemovalOwnership();
-      dispatchOnce(data.action);
-      return;
-    }
-    if (pendingRemoval.current || cancelPolicyOwnership.current) return;
-
-    let settled = false;
-    let cancel: () => void;
-    const releasePolicy = () => {
-      if (cancelPolicyOwnership.current === cancel) {
-        cancelPolicyOwnership.current = undefined;
+  usePreventRemove(
+    removalGuardEnabled && (descriptor != null || removalPolicy != null),
+    ({ data }) => {
+      if (descriptor && consumeRemovalBypass(descriptor.fromRoute)) {
+        cancelRemovalOwnership();
+        dispatchOnce(data.action);
+        return;
       }
-    };
-    const proceed = () => {
-      if (settled) return;
-      settled = true;
-      releasePolicy();
-      coordinateRemoval(data.action);
-    };
-    cancel = () => {
-      if (settled) return;
-      settled = true;
-      releasePolicy();
-    };
-    cancelPolicyOwnership.current = cancel;
+      if (skipNextRemoval.current) {
+        skipNextRemoval.current = false;
+        cancelRemovalOwnership();
+        dispatchOnce(data.action);
+        return;
+      }
+      if (pendingRemoval.current || cancelPolicyOwnership.current) return;
 
-    try {
-      const decision = removalPolicy?.({
-        action: data.action,
-        proceed,
-        cancel,
-      });
-      if (decision == null || decision === "continue") proceed();
-    } catch (error) {
-      cancel();
-      throw error;
+      let settled = false;
+      let cancel: () => void;
+      const releasePolicy = () => {
+        if (cancelPolicyOwnership.current === cancel) {
+          cancelPolicyOwnership.current = undefined;
+        }
+      };
+      const proceed = () => {
+        if (settled) return;
+        settled = true;
+        releasePolicy();
+        coordinateRemoval(data.action);
+      };
+      cancel = () => {
+        if (settled) return;
+        settled = true;
+        releasePolicy();
+      };
+      cancelPolicyOwnership.current = cancel;
+
+      try {
+        const decision = removalPolicy?.({
+          action: data.action,
+          proceed,
+          cancel,
+        });
+        if (decision == null || decision === "continue") proceed();
+      } catch (error) {
+        cancel();
+        throw error;
+      }
     }
-  });
+  );
+
+  React.useEffect(() => {
+    if (removalGuardEnabled || !pendingDispatch.current) return;
+    // usePreventRemove publishes its insertion-effect registry through a
+    // passive provider update. Join that update, then replay from the next
+    // committed layout so nested guards cannot re-register a removed route.
+    setRemovalGuardSettled(true);
+  }, [removalGuardEnabled]);
 
   const skip = React.useCallback(() => {
     if (descriptor) invalidateReturnCapsule(descriptor);

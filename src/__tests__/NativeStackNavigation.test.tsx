@@ -27,6 +27,7 @@ let mockDeferredCallbacks = new Set<() => void>();
 const mockDispatch = jest.fn();
 const mockGoBack = jest.fn(() => ({ type: "GO_BACK" } as NavigationAction));
 const mockInvalidateReturnCapsule = jest.fn();
+const mockConsumeRemovalBypass = jest.fn(() => false);
 const mockRegisterDismissGesture = jest.fn();
 const mockCancelDeferred = jest.fn();
 const mockBegin = jest.fn((request: SharedTransitionRequest) => {
@@ -63,6 +64,7 @@ jest.mock("../native-stack/components", () => ({
 
 jest.mock("../native-stack/context", () => ({
   useCoordinator: () => ({
+    consumeRemovalBypass: mockConsumeRemovalBypass,
     invalidateReturnCapsule: mockInvalidateReturnCapsule,
     registerDismissGesture: mockRegisterDismissGesture,
   }),
@@ -114,6 +116,8 @@ describe("useSharedTransitionRemoval", () => {
     mockDeferredCallbacks = new Set();
     mockDispatch.mockReset();
     mockGoBack.mockClear();
+    mockConsumeRemovalBypass.mockReset();
+    mockConsumeRemovalBypass.mockReturnValue(false);
     mockInvalidateReturnCapsule.mockReset();
     mockRegisterDismissGesture.mockReset();
     mockCancelDeferred.mockReset();
@@ -141,6 +145,10 @@ describe("useSharedTransitionRemoval", () => {
 
   it("replays the exact intercepted action at most once", () => {
     const action = { type: "POP", payload: { count: 2 } } as NavigationAction;
+    let guardedAtDispatch: boolean | undefined;
+    mockDispatch.mockImplementation(() => {
+      guardedAtDispatch = mockPreventRemove != null;
+    });
     Object.defineProperty(action, "visitedRouteKeys", {
       value: ["detail:1"],
       enumerable: false,
@@ -161,6 +169,7 @@ describe("useSharedTransitionRemoval", () => {
     });
     expect(mockDispatch).toHaveBeenCalledTimes(1);
     expect(mockDispatch).toHaveBeenCalledWith(action);
+    expect(guardedAtDispatch).toBe(false);
     expect(mockDispatch.mock.calls[0][0]).toBe(action);
     expect(
       (
@@ -169,6 +178,23 @@ describe("useSharedTransitionRemoval", () => {
         }
       ).visitedRouteKeys
     ).toEqual(["detail:1"]);
+  });
+
+  it("restores the guard when a replay leaves the route mounted", () => {
+    const action = { type: "GO_BACK" } as NavigationAction;
+    let guardedAtDispatch: boolean | undefined;
+    mockDispatch.mockImplementation(() => {
+      guardedAtDispatch = mockPreventRemove != null;
+    });
+
+    remove(action);
+    act(() => mockRequest?.action());
+
+    expect(guardedAtDispatch).toBe(false);
+    expect(mockPreventRemove).toBeDefined();
+
+    remove({ type: "POP" } as NavigationAction);
+    expect(mockBegin).toHaveBeenCalledTimes(2);
   });
 
   it("gives a removal policy exclusive ownership until it settles", () => {
@@ -232,6 +258,10 @@ describe("useSharedTransitionRemoval", () => {
 
   it("invalidates retained state before one destructive bypass", () => {
     const bypassed = { type: "GO_BACK" } as NavigationAction;
+    let guardedAtDispatch: boolean | undefined;
+    mockDispatch.mockImplementation(() => {
+      guardedAtDispatch = mockPreventRemove != null;
+    });
     act(() => mockRemovalHandle?.skipNextRemoval());
     expect(mockInvalidateReturnCapsule).toHaveBeenCalledTimes(1);
     expect(mockInvalidateReturnCapsule).toHaveBeenCalledWith(descriptor);
@@ -242,9 +272,20 @@ describe("useSharedTransitionRemoval", () => {
     expect(
       mockInvalidateReturnCapsule.mock.invocationCallOrder[0]
     ).toBeLessThan(mockDispatch.mock.invocationCallOrder[0]);
+    expect(guardedAtDispatch).toBe(false);
+    expect(mockPreventRemove).toBeDefined();
+  });
 
-    remove({ type: "GO_BACK" } as NavigationAction);
-    expect(mockBegin).toHaveBeenCalledTimes(1);
+  it("replays a provider-owned abort without starting a second transition", () => {
+    const action = { type: "GO_BACK" } as NavigationAction;
+    mockConsumeRemovalBypass.mockReturnValueOnce(true);
+
+    remove(action);
+
+    expect(mockConsumeRemovalBypass).toHaveBeenCalledWith(descriptor.fromRoute);
+    expect(mockBegin).not.toHaveBeenCalled();
+    expect(mockDispatch).toHaveBeenCalledTimes(1);
+    expect(mockDispatch).toHaveBeenCalledWith(action);
   });
 
   it("does not invalidate retained state when no descriptor exists", () => {

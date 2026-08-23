@@ -72,6 +72,7 @@ import {
   selectTransitionElementsForRender,
 } from "./renderSelection";
 import {
+  canAbortOpenSession,
   canClearCompletedSession,
   canInterruptOpenSession,
   captureInactivityMilestone,
@@ -187,6 +188,8 @@ export type SharedTransitionProviderProps = React.PropsWithChildren<{
    */
   maxRetainedDepth?: number;
   reducedMotion?: ReducedMotionMode;
+  /** Interactive content rendered above the automatic-session input shield. */
+  inputShieldOverlay?: React.ReactNode;
   onFailure?: (failure: SharedTransitionFailure) => void;
   /**
    * Reports where one session's time went, once, when it clears. Costs nothing
@@ -265,6 +268,8 @@ type BeginOptions = {
    * it on demand instead of refusing the request.
    */
   allowLateRearm?: boolean;
+  /** The provider-owned input shield will replay this removal after abort. */
+  bypassRemoval?: boolean;
 };
 
 type PendingInteractiveSettlement = {
@@ -275,6 +280,41 @@ type PendingInteractiveSettlement = {
   startReceived: boolean;
   completed: boolean;
 };
+
+type PendingOpenAbort = {
+  sessionId: number;
+  navigationDispatched: boolean;
+  navigationFailed: boolean;
+  bypassRemoval: boolean;
+};
+
+/** The active opening that this matching close request can cancel. */
+function abortableOpenForRequest(
+  session: SharedTransitionSession | null,
+  request: Pick<
+    SharedTransitionRequest,
+    "direction" | "fromRoute" | "toRoute" | "elements" | "interaction"
+  >
+): SharedTransitionSession | null {
+  if (
+    !session ||
+    request.direction !== "close" ||
+    request.interaction === "interactive" ||
+    !canAbortOpenSession(session) ||
+    !returnCapsuleMatches(
+      {
+        fromRoute: session.fromRoute,
+        toRoute: session.toRoute,
+        elements: session.elements,
+        captureReady: false,
+      },
+      request
+    )
+  ) {
+    return null;
+  }
+  return session;
+}
 
 /**
  * The completed open in the settle window that this close request may take
@@ -334,6 +374,16 @@ function parkProgressForConversion(
   progress.value = 0;
 }
 
+function parkProgressForOpenAbort(
+  progress: SharedValue<number>,
+  interactiveReady: SharedValue<number>
+) {
+  "worklet";
+  cancelAnimation(progress);
+  interactiveReady.value = 0;
+  progress.value = 0;
+}
+
 function resetProgressForIdle(
   progress: SharedValue<number>,
   interactiveReady: SharedValue<number>,
@@ -352,8 +402,10 @@ function resetProgressForIdle(
 function TransitionOverlay({
   blocking,
   children,
+  inputShieldOverlay,
 }: React.PropsWithChildren<{
   blocking: boolean;
+  inputShieldOverlay?: React.ReactNode;
 }>) {
   const content = (
     <View
@@ -362,6 +414,7 @@ function TransitionOverlay({
       style={[styles.overlay]}
     >
       {children}
+      {blocking ? inputShieldOverlay : null}
     </View>
   );
 
@@ -557,6 +610,7 @@ export function SharedTransitionProvider({
   backgroundColor = "transparent",
   maxRetainedDepth,
   reducedMotion = "system",
+  inputShieldOverlay,
   onFailure,
   onTiming,
 }: SharedTransitionProviderProps) {
@@ -634,6 +688,8 @@ export function SharedTransitionProvider({
   } | null>(null);
   const pendingInteractiveSettlement =
     React.useRef<PendingInteractiveSettlement | null>(null);
+  const pendingOpenAbort = React.useRef<PendingOpenAbort | null>(null);
+  const pendingRemovalBypass = React.useRef<string | null>(null);
   const rootAncestor = React.useRef<SharedElementNode | null>(null);
   const rootSnapshot = React.useRef<SharedElementNode | null>(null);
   const [idleCallbacks] = React.useState(() => new IdleCallbackQueue());
@@ -1013,8 +1069,11 @@ export function SharedTransitionProvider({
 
   const begin = React.useCallback(
     (request: SharedTransitionRequest, options: BeginOptions = {}) => {
-      const { preserveGestureSettlement = false, allowLateRearm = false } =
-        options;
+      const {
+        preserveGestureSettlement = false,
+        allowLateRearm = false,
+        bypassRemoval = false,
+      } = options;
       if (prearmSessionRef.current) {
         // Idle capture maintenance is invisible and must never eat a valid
         // navigation tap or a live drag. Own and coalesce one request, then
@@ -1031,7 +1090,11 @@ export function SharedTransitionProvider({
       const interrupted = locked.current
         ? interruptibleOpenForRequest(sessionRef.current, request)
         : null;
-      if (locked.current && !interrupted) return false;
+      const aborted =
+        locked.current && !interrupted
+          ? abortableOpenForRequest(sessionRef.current, request)
+          : null;
+      if (locked.current && !interrupted && !aborted) return false;
 
       let elements: readonly ResolvedSharedTransitionElement[];
       let duration: number;
@@ -1053,13 +1116,43 @@ export function SharedTransitionProvider({
         // must not happen while the settling open still owns the session, so
         // an interrupted-window request degrades to the ordinary busy refusal
         // and the caller's idle retry.
-        if (interrupted) return false;
+        if (interrupted || aborted) return false;
         invokeImmediate(request, {
           code: "invalid-request",
           message:
             error instanceof Error
               ? error.message
               : "Invalid transition request",
+        });
+        return true;
+      }
+
+      if (aborted) {
+        if (pendingOpenAbort.current?.sessionId === aborted.id) return true;
+        callbacks.current = {
+          sessionId: aborted.id,
+          navigation: new NavigationGate(
+            request.action,
+            request.fallback ?? null
+          ),
+          failureReported: false,
+        };
+        pendingOpenAbort.current = {
+          sessionId: aborted.id,
+          navigationDispatched: false,
+          navigationFailed: false,
+          bypassRemoval,
+        };
+        const pendingFrame = deferredMotionFrame.current;
+        deferredMotionFrame.current = null;
+        pendingFrame?.cancel();
+        motionStarted.current = null;
+        pendingInteractiveSettlement.current = null;
+        scheduleOnUI(parkProgressForOpenAbort, progress, interactiveReady);
+        dispatch({
+          type: "abort-open",
+          sessionId: aborted.id,
+          requestInteraction: request.interaction ?? "automatic",
         });
         return true;
       }
@@ -1296,6 +1389,42 @@ export function SharedTransitionProvider({
       shouldReduceMotion,
     ]
   );
+
+  const cancelOpen = React.useCallback(
+    (
+      action: SharedTransitionRequest["action"],
+      fallback?: SharedTransitionRequest["fallback"]
+    ) => {
+      const current = sessionRef.current;
+      if (!current || !canAbortOpenSession(current)) return false;
+      return begin(
+        {
+          direction: "close",
+          fromRoute: current.toRoute,
+          toRoute: current.fromRoute,
+          elements: current.elements
+            .filter((element) => element.kind === "element")
+            .map((element) => ({
+              ...element.config,
+              fromId: element.config.toId,
+              toId: element.config.fromId,
+            })),
+          action,
+          fallback,
+          duration: current.duration,
+          interaction: "automatic",
+        },
+        { bypassRemoval: true }
+      );
+    },
+    [begin]
+  );
+
+  const consumeRemovalBypass = React.useCallback((routeId: string) => {
+    if (pendingRemovalBypass.current !== routeId) return false;
+    pendingRemovalBypass.current = null;
+    return true;
+  }, []);
 
   /**
    * A retained return point exists for this request, so an interactive close
@@ -2664,8 +2793,10 @@ export function SharedTransitionProvider({
       }
 
       pendingIdleProgressReset.current = null;
+      const abortedOpen = pendingOpenAbort.current?.sessionId === sessionId;
       if (
         completed.direction === "open" &&
+        !abortedOpen &&
         !completed.failure &&
         completed.outcome !== "cancelled" &&
         registry.current?.snapshot(completed.toRoute)
@@ -2701,6 +2832,10 @@ export function SharedTransitionProvider({
         );
       }
       returningCapsule.current = null;
+      if (abortedOpen) {
+        pendingRemovalBypass.current = null;
+        pendingOpenAbort.current = null;
+      }
       const current = callbacks.current;
       if (current?.sessionId === sessionId) callbacks.current = null;
       motionStarted.current = null;
@@ -2737,7 +2872,27 @@ export function SharedTransitionProvider({
 
   React.useEffect(() => {
     if (session?.phase !== "complete") return;
-    if (shouldDispatchNavigation(session)) {
+    const abortedOpen = pendingOpenAbort.current;
+    if (abortedOpen?.sessionId === session.id) {
+      if (!abortedOpen.navigationDispatched) {
+        abortedOpen.navigationDispatched = true;
+        if (abortedOpen.bypassRemoval) {
+          pendingRemovalBypass.current = session.toRoute;
+        }
+        invokeNavigation(session.id, false);
+        abortedOpen.navigationFailed =
+          callbacks.current?.sessionId === session.id &&
+          callbacks.current.failureReported;
+      }
+      // Keep the restored source composition over the destination route until
+      // the accepted back action has actually removed it.
+      if (
+        !abortedOpen.navigationFailed &&
+        registry.current?.snapshot(session.toRoute)
+      ) {
+        return;
+      }
+    } else if (shouldDispatchNavigation(session)) {
       invokeNavigation(session.id, session.failure != null);
     }
     // A close keeps its source route composed at opacity zero until the
@@ -2755,22 +2910,23 @@ export function SharedTransitionProvider({
   }, [invokeNavigation, registryVersion, scheduleIdleProgressReset, session]);
 
   React.useEffect(() => {
-    if (
-      session?.phase !== "complete" ||
-      session.direction !== "close" ||
-      session.outcome === "cancelled" ||
-      !registry.current?.snapshot(session.fromRoute)
-    ) {
-      return;
-    }
-    const { id: sessionId, fromRoute } = session;
+    if (session?.phase !== "complete") return;
+    const abortedOpen = pendingOpenAbort.current?.sessionId === session.id;
+    const routeToRemove =
+      session.direction === "close" && session.outcome !== "cancelled"
+        ? session.fromRoute
+        : abortedOpen
+        ? session.toRoute
+        : null;
+    if (!routeToRemove || !registry.current?.snapshot(routeToRemove)) return;
+    const { id: sessionId } = session;
     const timeout = setTimeout(() => {
-      if (!registry.current?.snapshot(fromRoute)) return;
+      if (!registry.current?.snapshot(routeToRemove)) return;
       const current = callbacks.current;
       if (!current?.failureReported) {
         reportFailure({
           code: "navigation-error",
-          message: `Close navigation did not unmount route: ${fromRoute}`,
+          message: `Dismiss navigation did not unmount route: ${routeToRemove}`,
           sessionId,
         });
       }
@@ -2807,6 +2963,8 @@ export function SharedTransitionProvider({
       locked.current = false;
       callbacks.current = null;
       pendingPrearmRequest.current = null;
+      pendingOpenAbort.current = null;
+      pendingRemovalBypass.current = null;
       idleCallbacks.clear();
     },
     [cancelDeferredMotionFrame, idleCallbacks, interactiveReady, progress]
@@ -2853,9 +3011,11 @@ export function SharedTransitionProvider({
   const context = React.useMemo<CoordinatorContextValue>(
     () => ({
       begin,
+      cancelOpen,
       canBeginInteractive,
       cardProgress,
       closingRoute,
+      consumeRemovalBypass,
       deferUntilIdle,
       dragHold,
       dragScale,
@@ -2881,9 +3041,11 @@ export function SharedTransitionProvider({
     }),
     [
       begin,
+      cancelOpen,
       canBeginInteractive,
       cardProgress,
       closingRoute,
+      consumeRemovalBypass,
       deferUntilIdle,
       dragHold,
       dragScale,
@@ -3162,7 +3324,18 @@ export function SharedTransitionProvider({
                 </View>
               </PrimitiveSharedElement>
               {renderedElements.length > 0 ? (
-                <TransitionOverlay blocking={blocking}>
+                <TransitionOverlay
+                  blocking={blocking}
+                  inputShieldOverlay={
+                    session?.direction === "open" &&
+                    (session.navigation === "action" ||
+                      session.navigation === "fallback") &&
+                    session.outcome !== "cancelled" &&
+                    pendingOpenAbort.current?.sessionId !== session.id
+                      ? inputShieldOverlay
+                      : undefined
+                  }
+                >
                   {
                     // One Fabric commit per frame fans progress out natively
                     // to every element plane of a set. A hub lives as long as
