@@ -138,7 +138,13 @@ function useSharedTransitionRemovalInternal(
     const action = pendingDispatch.current;
     if (!action) return;
     pendingDispatch.current = undefined;
-    navigation.dispatch(action);
+    try {
+      navigation.dispatch(action);
+    } finally {
+      // A stale action can leave this route mounted; later removals still need a guard.
+      setRemovalGuardSettled(false);
+      setRemovalGuardEnabled(true);
+    }
   }, [navigation, removalGuardSettled]);
 
   const cancelPendingRemoval = React.useCallback(() => {

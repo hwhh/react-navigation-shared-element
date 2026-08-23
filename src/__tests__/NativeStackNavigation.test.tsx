@@ -180,6 +180,23 @@ describe("useSharedTransitionRemoval", () => {
     ).toEqual(["detail:1"]);
   });
 
+  it("restores the guard when a replay leaves the route mounted", () => {
+    const action = { type: "GO_BACK" } as NavigationAction;
+    let guardedAtDispatch: boolean | undefined;
+    mockDispatch.mockImplementation(() => {
+      guardedAtDispatch = mockPreventRemove != null;
+    });
+
+    remove(action);
+    act(() => mockRequest?.action());
+
+    expect(guardedAtDispatch).toBe(false);
+    expect(mockPreventRemove).toBeDefined();
+
+    remove({ type: "POP" } as NavigationAction);
+    expect(mockBegin).toHaveBeenCalledTimes(2);
+  });
+
   it("gives a removal policy exclusive ownership until it settles", () => {
     let policyRequest: Parameters<SharedTransitionRemovalPolicy>[0] | undefined;
     const policy: SharedTransitionRemovalPolicy = (request) => {
@@ -241,6 +258,10 @@ describe("useSharedTransitionRemoval", () => {
 
   it("invalidates retained state before one destructive bypass", () => {
     const bypassed = { type: "GO_BACK" } as NavigationAction;
+    let guardedAtDispatch: boolean | undefined;
+    mockDispatch.mockImplementation(() => {
+      guardedAtDispatch = mockPreventRemove != null;
+    });
     act(() => mockRemovalHandle?.skipNextRemoval());
     expect(mockInvalidateReturnCapsule).toHaveBeenCalledTimes(1);
     expect(mockInvalidateReturnCapsule).toHaveBeenCalledWith(descriptor);
@@ -251,7 +272,8 @@ describe("useSharedTransitionRemoval", () => {
     expect(
       mockInvalidateReturnCapsule.mock.invocationCallOrder[0]
     ).toBeLessThan(mockDispatch.mock.invocationCallOrder[0]);
-    expect(mockPreventRemove).toBeUndefined();
+    expect(guardedAtDispatch).toBe(false);
+    expect(mockPreventRemove).toBeDefined();
   });
 
   it("replays a provider-owned abort without starting a second transition", () => {
