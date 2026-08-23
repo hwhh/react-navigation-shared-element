@@ -254,6 +254,23 @@ A removal policy receives `{ action, proceed, cancel }` and returns `"continue"`
 ignored during that ownership window. If the coordinator is busy, the hook retries once at committed idle and then
 falls back to the original removal without recursive scheduling.
 
+Automatic opening sessions can expose one safe control above the provider's
+input shield. This is intended for an idempotent close affordance, not general
+interaction with a destination whose capture is still settling:
+
+```tsx
+<Provider inputShieldOverlay={<DismissButton />}>
+  {/* navigation container */}
+</Provider>
+```
+
+The overlay appears only after opening navigation has dispatched. If that
+control issues the exact reverse removal descriptor while the open is waiting
+for destinations, ready to start, or animating, the coordinator accepts it,
+cancels the opening clock, restores every native endpoint, and dispatches the
+close once. A mismatched descriptor and an interactive gesture retain the
+ordinary busy behavior.
+
 Expandable card screens can use `useSharedTransitionDismiss` in place of the
 removal hook. It installs the same removal guard plus a full-screen downward
 gesture. Pass a Reanimated `SharedValue<number>` through `scrollOffset` to
@@ -295,7 +312,9 @@ poison the next request.
 
 `begin(request)` returns `false` when another visible session owns the
 coordinator, or when a caller tries to start interactive tracking before its
-retained END capture is parked. That is a debounce signal: do not dispatch a
+retained END capture is parked. The exception is an exact reverse automatic
+close during a navigated active open; that request cancels the open and is
+owned immediately. A busy refusal is a debounce signal: do not dispatch a
 second navigation action. Invisible idle prearm is different: it owns and
 coalesces the first request, returns `true`, then replays it after native
 restoration and queued publications. Every other non-busy request is consumed.
@@ -425,7 +444,7 @@ ownership tokens make late ref cleanup idempotent and prevent an old component f
 An opening is mostly invisible. Before motion can start, the coordinator serializes the source element captures, a
 whole-window residual raster of the source, the navigation dispatch and the destination screen's entire first render, and
 the destination element captures. Only after all of that does the clock start. So
-when an expansion "feels laggy", the question is always *which* of those terms is large — and a phase timeout produces
+when an expansion "feels laggy", the question is always _which_ of those terms is large — and a phase timeout produces
 dead time followed by an instant jump to the end state, which looks the same as a slow-but-working transition and has a
 completely different cause.
 
@@ -456,7 +475,7 @@ looking at the degradation path, not the animation.
 
 `sourceMs` and `destinationMs` are **null on every close**, and on any session that failed before dispatching
 navigation. Only an open dispatches navigation from `source-ready`, where it genuinely splits the pre-roll in two; a
-retained close claims navigation from `committing-navigation`, which is entered *after* the flight, so there is no
+retained close claims navigation from `committing-navigation`, which is entered _after_ the flight, so there is no
 pre-roll there to divide. `totalMs`, `flightMs`, `tailMs` and `phases` are meaningful in both directions.
 
 The report is delivered on a later task than the one that clears the session, so a handler that logs, serializes or
@@ -494,17 +513,20 @@ fling) counts toward the dismiss commit; upward intent always stays with the
 scroll view. Once the card is grabbed it follows the finger in two dimensions,
 shrinking toward `dismissDragScaleFloor` (default `0.86`) as it travels.
 
-Opens are interruptible at motion-complete. A drag that starts while the
-opening flight is still animating is kept pending rather than failed, and the
-first commit after the last motion frame publishes dismiss availability: the
-completed open hands its already-captured planes to a retained close in place
+Opens have two interruption paths. An exact reverse automatic close during
+destination capture or flight aborts immediately back to the source-looking
+composition, restores native ownership, and then dispatches the close once.
+Interactive drags are not snapped: a drag that starts while the opening flight
+is still animating is kept pending rather than failed, and the first commit
+after the last motion frame publishes dismiss availability. The completed open
+hands its already-captured planes to a retained close in place
 (`interrupt-open`), so the touch the user is still holding activates there
 with its accumulated travel — the card comes to the finger while the close
 rearms its END pixels on demand — instead of waiting for teardown, the idle
-acknowledgement, and the invisible prearm cycle. A programmatic close (back
-button, `begin`) arriving in that settle window converts the same way and
-flies immediately. Cancelling an interrupted close re-retains the return point
-with its freshly rearmed capture, so the next drag is finger-synchronous.
+acknowledgement, and the invisible prearm cycle. A programmatic close arriving
+in that settle window converts the same way and flies immediately. Cancelling
+an interrupted close re-retains the return point with its freshly rearmed
+capture, so the next drag is finger-synchronous.
 Design notes, including the follow-up for true mid-flight reversal, live in
 `docs/INTERRUPTIBLE.md`. Lateral movement is unresisted; travel back above the
 origin is rubber-banded, because there is nothing above the open position to

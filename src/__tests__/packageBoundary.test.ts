@@ -57,11 +57,14 @@ describe("package boundary", () => {
       provider.indexOf("const acknowledgeIdleProgressReset"),
       provider.indexOf("const scheduleIdleProgressReset")
     );
+    const completionStart = provider.indexOf(
+      'if (session?.phase !== "complete") return;'
+    );
     const completion = provider.slice(
-      provider.indexOf('if (session?.phase !== "complete") return;'),
+      completionStart,
       provider.indexOf(
-        'session?.phase !== "complete" ||',
-        provider.indexOf('if (session?.phase !== "complete") return;')
+        'if (session?.phase !== "complete") return;',
+        completionStart + 1
       )
     );
 

@@ -3070,6 +3070,195 @@ describe("retained interactive card lifecycle", () => {
   });
 });
 
+describe("active open aborts", () => {
+  const previousRequestFrame = globalThis.requestAnimationFrame;
+  const previousCancelFrame = globalThis.cancelAnimationFrame;
+  let nextFrame = 1;
+  let frames = new Map<number, FrameRequestCallback>();
+
+  beforeEach(() => {
+    nextFrame = 1;
+    frames = new Map();
+    globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+      const id = nextFrame++;
+      frames.set(id, callback);
+      return id;
+    }) as typeof globalThis.requestAnimationFrame;
+    globalThis.cancelAnimationFrame = jest.fn((id: number) => {
+      frames.delete(id);
+    });
+  });
+
+  afterEach(() => {
+    globalThis.requestAnimationFrame = previousRequestFrame;
+    globalThis.cancelAnimationFrame = previousCancelFrame;
+    mockDeferJSWork = false;
+    flushMockJSWork();
+    mockDeferUIWork = false;
+    flushMockUIWork();
+  });
+
+  function flushNextFrame() {
+    const next = frames.entries().next().value as
+      | [number, FrameRequestCallback]
+      | undefined;
+    expect(next).toBeDefined();
+    frames.delete(next![0]);
+    act(() => next![1](0));
+  }
+
+  async function openToWaitingDestination() {
+    const open = jest.fn();
+    const close = jest.fn();
+    const listSceneOwner = {};
+    const listCardOwner = {};
+    const detailSceneOwner = {};
+    const detailCardOwner = {};
+    let tree!: ReactTestRenderer;
+
+    act(() => {
+      tree = create(
+        <SharedTransitionProvider
+          inputShieldOverlay={React.createElement("DismissOverlay", {
+            testID: "dismiss-overlay",
+          })}
+          reducedMotion="never"
+        >
+          <Probe />
+        </SharedTransitionProvider>
+      );
+    });
+    publishProviderRoots(tree.root);
+    act(() => {
+      coordinator!.registerScene("list", listSceneOwner, listScene);
+      coordinator!.registerElement("list", "card", listCardOwner, listCard);
+      expect(
+        coordinator!.begin({
+          direction: "open",
+          fromRoute: "list",
+          toRoute: "detail",
+          elements: ["card"],
+          action: open,
+        })
+      ).toBe(true);
+    });
+
+    const card = transitions(tree.root).find(
+      (transition) =>
+        transition.props.active && transition.props.start.node === listCard
+    )!;
+    const cardId = card.props.transitionId;
+    await lifecycle(card, "start-ready");
+    const backdrop = transitions(tree.root).find(
+      (transition) =>
+        transition.props.active && transition.props.start.node === rootSnapshot
+    )!;
+    const backdropId = backdrop.props.transitionId;
+    await lifecycle(backdrop, "ready");
+    expect(open).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      coordinator!.registerScene("detail", detailSceneOwner, detailScene);
+      coordinator!.registerElement(
+        "detail",
+        "card",
+        detailCardOwner,
+        detailCard
+      );
+    });
+    expect(coordinator!.phase).toBe("waiting-destination");
+    expect(tree.root.findByProps({ testID: "dismiss-overlay" })).toBeDefined();
+
+    return {
+      backdropId,
+      cardId,
+      close,
+      closeRequest: {
+        direction: "close" as const,
+        fromRoute: "detail",
+        toRoute: "list",
+        elements: ["card"] as const,
+        action: close,
+      },
+      detailSceneOwner,
+      tree,
+    };
+  }
+
+  it("accepts an early close, restores, and dispatches it exactly once", async () => {
+    const { backdropId, cardId, close, closeRequest, detailSceneOwner, tree } =
+      await openToWaitingDestination();
+
+    act(() => {
+      expect(coordinator!.begin(closeRequest)).toBe(true);
+      expect(coordinator!.begin(closeRequest)).toBe(true);
+    });
+    expect(coordinator!.phase).toBe("restoring");
+    expect(coordinator!.direction).toBe("open");
+    expect(
+      tree.root.findAllByProps({ testID: "dismiss-overlay" })
+    ).toHaveLength(0);
+
+    for (const transitionId of [backdropId, cardId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(coordinator!.phase).toBe("complete");
+    expect(close).not.toHaveBeenCalled();
+
+    flushNextFrame();
+    expect(close).not.toHaveBeenCalled();
+    flushNextFrame();
+    expect(close).toHaveBeenCalledTimes(1);
+
+    act(() => coordinator!.registerScene("detail", detailSceneOwner, null));
+    expect(coordinator!.phase).toBe("idle");
+    act(() => tree.unmount());
+  });
+
+  it("refuses mismatched and interactive closes while the open owns capture", async () => {
+    const { closeRequest, tree } = await openToWaitingDestination();
+
+    act(() => {
+      expect(
+        coordinator!.begin({ ...closeRequest, toRoute: "elsewhere" })
+      ).toBe(false);
+      expect(
+        coordinator!.begin({ ...closeRequest, interaction: "interactive" })
+      ).toBe(false);
+    });
+    expect(coordinator!.phase).toBe("waiting-destination");
+    expect(closeRequest.action).not.toHaveBeenCalled();
+    act(() => tree.unmount());
+  });
+
+  it("cancels queued navigation when the provider unmounts", async () => {
+    const { backdropId, cardId, close, closeRequest, tree } =
+      await openToWaitingDestination();
+    act(() => {
+      expect(coordinator!.begin(closeRequest)).toBe(true);
+    });
+    for (const transitionId of [backdropId, cardId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(frames.size).toBe(1);
+
+    act(() => tree.unmount());
+    expect(globalThis.cancelAnimationFrame).toHaveBeenCalled();
+    expect(frames.size).toBe(0);
+    expect(close).not.toHaveBeenCalled();
+  });
+});
+
 describe("interruptible opens (settle-window conversion)", () => {
   const previousRequestFrame = globalThis.requestAnimationFrame;
   const previousCancelFrame = globalThis.cancelAnimationFrame;
