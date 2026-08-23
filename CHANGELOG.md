@@ -5,7 +5,7 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 `4.0.0-rc.1` section are inherited from upstream
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element).
 
-## [Unreleased]
+## [4.0.0-rc.18] - 2026-08-22
 
 ### Added
 
@@ -13,6 +13,11 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
   input-shield close control cancel an opening before the destination route's
   removal guard has published. The provider restores native ownership first,
   then hands the queued removal through the guard exactly once.
+
+### Changed
+
+- Requires core `0.9.0-rc0-fabric.12`, which bounds hierarchy backdrop capture
+  cost and reuses iOS's existing model-layer fallback candidate.
 
 ### Fixed
 
