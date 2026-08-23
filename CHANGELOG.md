@@ -5,6 +5,24 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 `4.0.0-rc.1` section are inherited from upstream
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element).
 
+## [Unreleased]
+
+### Added
+
+- `useSharedTransition().cancelOpen(action, fallback)` lets a provider-owned
+  input-shield close control cancel an opening before the destination route's
+  removal guard has published. The provider restores native ownership first,
+  then hands the queued removal through the guard exactly once.
+
+### Fixed
+
+- Replaying a guarded removal now waits for React Navigation's passive
+  prevent-remove publication commit, preventing a stale nested guard from
+  registering after its route has already been removed.
+- An early abort accepts the exact pre-destination native generation it
+  restored when the destination endpoint and `active={false}` coalesce into
+  one Fabric commit. Captured destinations keep strict identity matching.
+
 ## [4.0.0-rc.16] - 2026-07-31
 
 ### Fixed

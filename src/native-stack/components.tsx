@@ -349,6 +349,7 @@ export function SharedElement({
 export function useSharedTransition(): SharedTransitionController {
   const {
     begin,
+    cancelOpen,
     canBeginInteractive,
     deferUntilIdle,
     settleInteractive,
@@ -358,6 +359,7 @@ export function useSharedTransition(): SharedTransitionController {
   } = useCoordinator();
   return {
     begin,
+    cancelOpen,
     canBeginInteractive,
     deferUntilIdle,
     settleInteractive,

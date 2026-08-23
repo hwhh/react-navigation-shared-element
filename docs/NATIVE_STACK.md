@@ -259,17 +259,37 @@ input shield. This is intended for an idempotent close affordance, not general
 interaction with a destination whose capture is still settling:
 
 ```tsx
+function DismissButton() {
+  const { cancelOpen } = useSharedTransition();
+  const goBack = () => navigationRef.goBack();
+
+  return (
+    <Pressable
+      accessibilityLabel="Close"
+      onPress={() => {
+        if (!cancelOpen(goBack, goBack)) goBack();
+      }}
+    />
+  );
+}
+
 <Provider inputShieldOverlay={<DismissButton />}>
   {/* navigation container */}
-</Provider>
+</Provider>;
 ```
 
-The overlay appears only after opening navigation has dispatched. If that
-control issues the exact reverse removal descriptor while the open is waiting
-for destinations, ready to start, or animating, the coordinator accepts it,
-cancels the opening clock, restores every native endpoint, and dispatches the
-close once. A mismatched descriptor and an interactive gesture retain the
-ordinary busy behavior.
+The overlay appears only after opening navigation has dispatched. `cancelOpen`
+derives the exact reverse descriptor from the active session, cancels its
+clock, restores every native endpoint, and invokes the close once. Use this
+controller method rather than dispatching from the shield directly: the
+destination's React Navigation removal guard may not have published during its
+first mounted frame. The coordinator queues that intent itself, then hands the
+event to the guard only after restoration. Outside the active abort window
+`cancelOpen` returns `false`, so the control can use its ordinary close path.
+
+An exact reverse automatic `begin` request from a fully-published destination
+uses the same abort path. Mismatched descriptors and interactive gestures
+retain the ordinary busy behavior.
 
 Expandable card screens can use `useSharedTransitionDismiss` in place of the
 removal hook. It installs the same removal guard plus a full-screen downward

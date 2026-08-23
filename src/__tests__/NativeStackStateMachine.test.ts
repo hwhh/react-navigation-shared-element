@@ -1207,6 +1207,42 @@ describe("active open aborts", () => {
     }
   );
 
+  it("accepts the native endpoint generation that an early abort actually restored", () => {
+    const open = activeOpen("waiting-destination");
+    let state = reduce(
+      { session: open },
+      {
+        type: "abort-open",
+        sessionId: open.id,
+        requestInteraction: "automatic",
+      }
+    );
+    const absentEnd = { nodeHandle: 0, surfaceId: 0, mountGeneration: 0 };
+
+    state = event(state, 0, "restored", { endNode: absentEnd });
+    expect(state.session?.elements[0].restored).toBe(true);
+    state = event(state, 1, "restored", { endNode: absentEnd });
+    expect(state.session?.phase).toBe("complete");
+  });
+
+  it("keeps restoration identity strict after the destination was captured", () => {
+    const open = activeOpen("ready");
+    const state = reduce(
+      { session: open },
+      {
+        type: "abort-open",
+        sessionId: open.id,
+        requestInteraction: "automatic",
+      }
+    );
+
+    expect(
+      event(state, 0, "restored", {
+        endNode: { nodeHandle: 0, surfaceId: 0, mountGeneration: 0 },
+      })
+    ).toBe(state);
+  });
+
   it("refuses non-automatic requests and sessions outside the active window", () => {
     const open = activeOpen("animating");
     expect(

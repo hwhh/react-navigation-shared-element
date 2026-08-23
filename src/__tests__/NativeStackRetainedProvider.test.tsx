@@ -3071,41 +3071,12 @@ describe("retained interactive card lifecycle", () => {
 });
 
 describe("active open aborts", () => {
-  const previousRequestFrame = globalThis.requestAnimationFrame;
-  const previousCancelFrame = globalThis.cancelAnimationFrame;
-  let nextFrame = 1;
-  let frames = new Map<number, FrameRequestCallback>();
-
-  beforeEach(() => {
-    nextFrame = 1;
-    frames = new Map();
-    globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
-      const id = nextFrame++;
-      frames.set(id, callback);
-      return id;
-    }) as typeof globalThis.requestAnimationFrame;
-    globalThis.cancelAnimationFrame = jest.fn((id: number) => {
-      frames.delete(id);
-    });
-  });
-
   afterEach(() => {
-    globalThis.requestAnimationFrame = previousRequestFrame;
-    globalThis.cancelAnimationFrame = previousCancelFrame;
     mockDeferJSWork = false;
     flushMockJSWork();
     mockDeferUIWork = false;
     flushMockUIWork();
   });
-
-  function flushNextFrame() {
-    const next = frames.entries().next().value as
-      | [number, FrameRequestCallback]
-      | undefined;
-    expect(next).toBeDefined();
-    frames.delete(next![0]);
-    act(() => next![1](0));
-  }
 
   async function openToWaitingDestination() {
     const open = jest.fn();
@@ -3208,12 +3179,34 @@ describe("active open aborts", () => {
       );
     }
     expect(coordinator!.phase).toBe("complete");
-    expect(close).not.toHaveBeenCalled();
-
-    flushNextFrame();
-    expect(close).not.toHaveBeenCalled();
-    flushNextFrame();
     expect(close).toHaveBeenCalledTimes(1);
+
+    act(() => coordinator!.registerScene("detail", detailSceneOwner, null));
+    expect(coordinator!.phase).toBe("idle");
+    act(() => tree.unmount());
+  });
+
+  it("lets the provider-owned dismiss abort before the route guard publishes", async () => {
+    const { backdropId, cardId, close, detailSceneOwner, tree } =
+      await openToWaitingDestination();
+
+    act(() => {
+      expect(coordinator!.cancelOpen(close, close)).toBe(true);
+      expect(coordinator!.cancelOpen(close, close)).toBe(true);
+    });
+    expect(coordinator!.phase).toBe("restoring");
+
+    for (const transitionId of [backdropId, cardId]) {
+      await lifecycle(
+        transitions(tree.root).find(
+          (transition) => transition.props.transitionId === transitionId
+        )!,
+        "restored"
+      );
+    }
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(coordinator!.consumeRemovalBypass("detail")).toBe(true);
+    expect(coordinator!.consumeRemovalBypass("detail")).toBe(false);
 
     act(() => coordinator!.registerScene("detail", detailSceneOwner, null));
     expect(coordinator!.phase).toBe("idle");
@@ -3236,25 +3229,22 @@ describe("active open aborts", () => {
     act(() => tree.unmount());
   });
 
-  it("cancels queued navigation when the provider unmounts", async () => {
+  it("does not navigate if the provider unmounts before restoration", async () => {
     const { backdropId, cardId, close, closeRequest, tree } =
       await openToWaitingDestination();
     act(() => {
       expect(coordinator!.begin(closeRequest)).toBe(true);
     });
-    for (const transitionId of [backdropId, cardId]) {
-      await lifecycle(
-        transitions(tree.root).find(
-          (transition) => transition.props.transitionId === transitionId
-        )!,
-        "restored"
-      );
-    }
-    expect(frames.size).toBe(1);
+    await lifecycle(
+      transitions(tree.root).find(
+        (transition) => transition.props.transitionId === backdropId
+      )!,
+      "restored"
+    );
+    expect(cardId).toBeDefined();
+    expect(coordinator!.phase).toBe("restoring");
 
     act(() => tree.unmount());
-    expect(globalThis.cancelAnimationFrame).toHaveBeenCalled();
-    expect(frames.size).toBe(0);
     expect(close).not.toHaveBeenCalled();
   });
 });

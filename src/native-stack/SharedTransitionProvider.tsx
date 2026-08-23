@@ -268,6 +268,8 @@ type BeginOptions = {
    * it on demand instead of refusing the request.
    */
   allowLateRearm?: boolean;
+  /** The provider-owned input shield will replay this removal after abort. */
+  bypassRemoval?: boolean;
 };
 
 type PendingInteractiveSettlement = {
@@ -283,7 +285,7 @@ type PendingOpenAbort = {
   sessionId: number;
   navigationDispatched: boolean;
   navigationFailed: boolean;
-  cancelNavigationFrame: (() => void) | null;
+  bypassRemoval: boolean;
 };
 
 /** The active opening that this matching close request can cancel. */
@@ -687,6 +689,7 @@ export function SharedTransitionProvider({
   const pendingInteractiveSettlement =
     React.useRef<PendingInteractiveSettlement | null>(null);
   const pendingOpenAbort = React.useRef<PendingOpenAbort | null>(null);
+  const pendingRemovalBypass = React.useRef<string | null>(null);
   const rootAncestor = React.useRef<SharedElementNode | null>(null);
   const rootSnapshot = React.useRef<SharedElementNode | null>(null);
   const [idleCallbacks] = React.useState(() => new IdleCallbackQueue());
@@ -1066,8 +1069,11 @@ export function SharedTransitionProvider({
 
   const begin = React.useCallback(
     (request: SharedTransitionRequest, options: BeginOptions = {}) => {
-      const { preserveGestureSettlement = false, allowLateRearm = false } =
-        options;
+      const {
+        preserveGestureSettlement = false,
+        allowLateRearm = false,
+        bypassRemoval = false,
+      } = options;
       if (prearmSessionRef.current) {
         // Idle capture maintenance is invisible and must never eat a valid
         // navigation tap or a live drag. Own and coalesce one request, then
@@ -1135,7 +1141,7 @@ export function SharedTransitionProvider({
           sessionId: aborted.id,
           navigationDispatched: false,
           navigationFailed: false,
-          cancelNavigationFrame: null,
+          bypassRemoval,
         };
         const pendingFrame = deferredMotionFrame.current;
         deferredMotionFrame.current = null;
@@ -1383,6 +1389,42 @@ export function SharedTransitionProvider({
       shouldReduceMotion,
     ]
   );
+
+  const cancelOpen = React.useCallback(
+    (
+      action: SharedTransitionRequest["action"],
+      fallback?: SharedTransitionRequest["fallback"]
+    ) => {
+      const current = sessionRef.current;
+      if (!current || !canAbortOpenSession(current)) return false;
+      return begin(
+        {
+          direction: "close",
+          fromRoute: current.toRoute,
+          toRoute: current.fromRoute,
+          elements: current.elements
+            .filter((element) => element.kind === "element")
+            .map((element) => ({
+              ...element.config,
+              fromId: element.config.toId,
+              toId: element.config.fromId,
+            })),
+          action,
+          fallback,
+          duration: current.duration,
+          interaction: "automatic",
+        },
+        { bypassRemoval: true }
+      );
+    },
+    [begin]
+  );
+
+  const consumeRemovalBypass = React.useCallback((routeId: string) => {
+    if (pendingRemovalBypass.current !== routeId) return false;
+    pendingRemovalBypass.current = null;
+    return true;
+  }, []);
 
   /**
    * A retained return point exists for this request, so an interactive close
@@ -2791,7 +2833,7 @@ export function SharedTransitionProvider({
       }
       returningCapsule.current = null;
       if (abortedOpen) {
-        pendingOpenAbort.current?.cancelNavigationFrame?.();
+        pendingRemovalBypass.current = null;
         pendingOpenAbort.current = null;
       }
       const current = callbacks.current;
@@ -2833,38 +2875,14 @@ export function SharedTransitionProvider({
     const abortedOpen = pendingOpenAbort.current;
     if (abortedOpen?.sessionId === session.id) {
       if (!abortedOpen.navigationDispatched) {
-        if (!abortedOpen.cancelNavigationFrame) {
-          const frame =
-            globalThis.requestAnimationFrame ??
-            ((callback) => setTimeout(callback, 16));
-          const cancelFrame = globalThis.cancelAnimationFrame ?? clearTimeout;
-          let second: ReturnType<typeof frame> | undefined;
-          const first = frame(() => {
-            second = frame(() => {
-              abortedOpen.cancelNavigationFrame = null;
-              if (
-                pendingOpenAbort.current !== abortedOpen ||
-                sessionRef.current?.id !== session.id ||
-                sessionRef.current.phase !== "complete"
-              ) {
-                return;
-              }
-              // A just-mounted route publishes its prevent-remove registry in
-              // a passive effect. Wait for that publication before replaying
-              // the intercepted back action.
-              abortedOpen.navigationDispatched = true;
-              invokeNavigation(session.id, false);
-              abortedOpen.navigationFailed =
-                callbacks.current?.sessionId === session.id &&
-                callbacks.current.failureReported;
-            });
-          });
-          abortedOpen.cancelNavigationFrame = () => {
-            cancelFrame(first as never);
-            if (second != null) cancelFrame(second as never);
-          };
+        abortedOpen.navigationDispatched = true;
+        if (abortedOpen.bypassRemoval) {
+          pendingRemovalBypass.current = session.toRoute;
         }
-        return;
+        invokeNavigation(session.id, false);
+        abortedOpen.navigationFailed =
+          callbacks.current?.sessionId === session.id &&
+          callbacks.current.failureReported;
       }
       // Keep the restored source composition over the destination route until
       // the accepted back action has actually removed it.
@@ -2945,8 +2963,8 @@ export function SharedTransitionProvider({
       locked.current = false;
       callbacks.current = null;
       pendingPrearmRequest.current = null;
-      pendingOpenAbort.current?.cancelNavigationFrame?.();
       pendingOpenAbort.current = null;
+      pendingRemovalBypass.current = null;
       idleCallbacks.clear();
     },
     [cancelDeferredMotionFrame, idleCallbacks, interactiveReady, progress]
@@ -2993,9 +3011,11 @@ export function SharedTransitionProvider({
   const context = React.useMemo<CoordinatorContextValue>(
     () => ({
       begin,
+      cancelOpen,
       canBeginInteractive,
       cardProgress,
       closingRoute,
+      consumeRemovalBypass,
       deferUntilIdle,
       dragHold,
       dragScale,
@@ -3021,9 +3041,11 @@ export function SharedTransitionProvider({
     }),
     [
       begin,
+      cancelOpen,
       canBeginInteractive,
       cardProgress,
       closingRoute,
+      consumeRemovalBypass,
       deferUntilIdle,
       dragHold,
       dragScale,

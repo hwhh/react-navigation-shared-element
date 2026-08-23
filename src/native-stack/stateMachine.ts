@@ -438,6 +438,20 @@ function lifecycleMatches(
   return sameIdentity(expectedEnd, event.endNode);
 }
 
+function restorationMatches(
+  session: SharedTransitionSession,
+  element: SessionElement,
+  event: SharedTransitionLifecycle
+) {
+  if (lifecycleMatches(element, event)) return true;
+  return (
+    session.direction === "open" &&
+    session.outcome === "cancelled" &&
+    !element.endReady &&
+    sameIdentity(nodeIdentity(element.start.node), event.startNode)
+  );
+}
+
 export function normalizeTransitionElements(
   elements: readonly SharedTransitionElement[]
 ): readonly ResolvedSharedTransitionElement[] {
@@ -658,7 +672,13 @@ export function sharedTransitionReducer(
       // renderer deliberately kept inactive behind an earlier barrier.
       return state;
     }
-    if (!lifecycleMatches(current, action.event)) return state;
+    if (
+      action.event.phase === "restored"
+        ? !restorationMatches(session, current, action.event)
+        : !lifecycleMatches(current, action.event)
+    ) {
+      return state;
+    }
     if (action.event.phase === "capture-failed") {
       if (session.phase === "restoring" || session.phase === "complete") {
         return state;
