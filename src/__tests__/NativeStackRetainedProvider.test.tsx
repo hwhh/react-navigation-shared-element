@@ -960,11 +960,13 @@ describe("retained interactive card lifecycle", () => {
     act(() => tree.unmount());
   });
 
-  it("gives a prearmed retained close one frame before starting its clock", async () => {
+  it("starts a prearmed retained close's clock through the cadence gate", async () => {
     const close = jest.fn();
     const { tree } = await createPrearmedGestureFixture();
     (withTiming as jest.Mock).mockClear();
 
+    // Without a frame scheduler the cadence gate collapses to a synchronous
+    // start; the clock must still run exactly once and dispatch navigation.
     act(() => {
       expect(
         coordinator!.begin({
@@ -977,18 +979,58 @@ describe("retained interactive card lifecycle", () => {
       ).toBe(true);
     });
 
-    // A prearmed retained close is born in phase "ready", so this commit is the
-    // one that first publishes the session's overlay props. Starting the clock
-    // inside it spends the head of the flight on frames the compositor has not
-    // drawn yet, and the visible remainder plays out compressed.
-    expect(coordinator!.phase).toBe("animating");
-    expect(withTiming).not.toHaveBeenCalled();
-
-    await act(async () => {
-      await new Promise<void>((resolve) => setTimeout(resolve, 32));
-    });
     expect(withTiming).toHaveBeenCalledTimes(1);
     expect(close).toHaveBeenCalledTimes(1);
+
+    act(() => tree.unmount());
+  });
+
+  it("holds a prearmed retained close's clock until frames present steadily", async () => {
+    const close = jest.fn();
+    const { tree } = await createPrearmedGestureFixture();
+    (withTiming as jest.Mock).mockClear();
+
+    // Provide a controllable frame scheduler: the gate must not start the
+    // clock while consecutive frames arrive further apart than a vsync and a
+    // half (a stalled pipeline), and must start it on the first steady pair.
+    const frames: ((timestamp: number) => void)[] = [];
+    (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame =
+      (callback: (timestamp: number) => void) => {
+        frames.push(callback);
+        return frames.length;
+      };
+    try {
+      act(() => {
+        expect(
+          coordinator!.begin({
+            direction: "close",
+            fromRoute: "detail",
+            toRoute: "list",
+            elements: ["card"],
+            action: close,
+          })
+        ).toBe(true);
+      });
+
+      // The session owns its clock start but has not begun the animation yet.
+      expect(coordinator!.phase).toBe("animating");
+      expect(withTiming).not.toHaveBeenCalled();
+
+      // First frame after the stalled commit: 200ms late — not steady yet.
+      act(() => frames.shift()!(1000));
+      expect(withTiming).not.toHaveBeenCalled();
+
+      // Next frame arrives a vsync later: the pipeline is flowing — start.
+      await act(async () => {
+        frames.shift()!(1016);
+        await Promise.resolve();
+      });
+      expect(withTiming).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (globalThis as { requestAnimationFrame?: unknown })
+        .requestAnimationFrame;
+    }
 
     act(() => tree.unmount());
   });

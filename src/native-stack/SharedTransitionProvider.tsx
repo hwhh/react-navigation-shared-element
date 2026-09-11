@@ -399,6 +399,40 @@ function resetProgressForIdle(
   runOnJS(acknowledge)(sessionId);
 }
 
+/** Steady when two consecutive UI frames arrive within a vsync and a half. */
+const STEADY_FRAME_GAP_MS = 25;
+/** Never hold a flight back longer than this while waiting for cadence. */
+const MAX_CADENCE_WAIT_MS = 250;
+
+function waitForSteadyFrameCadence(onReady: () => void) {
+  "worklet";
+  // The UI runtime always provides requestAnimationFrame. Without a frame
+  // scheduler (tests, web) there is no cadence to observe — tick immediately
+  // on a synthetic clock, which collapses the gate to a synchronous start.
+  let syntheticClock = 0;
+  const frame =
+    globalThis.requestAnimationFrame ??
+    ((callback: (timestamp: number) => void) => {
+      syntheticClock += 16;
+      callback(syntheticClock);
+    });
+  let firstTimestamp = -1;
+  let lastTimestamp = -1;
+  const tick = (timestamp: number) => {
+    if (firstTimestamp < 0) firstTimestamp = timestamp;
+    const steady =
+      lastTimestamp >= 0 && timestamp - lastTimestamp <= STEADY_FRAME_GAP_MS;
+    const capped = timestamp - firstTimestamp >= MAX_CADENCE_WAIT_MS;
+    if (steady || capped) {
+      runOnJS(onReady)();
+      return;
+    }
+    lastTimestamp = timestamp;
+    frame(tick);
+  };
+  frame(tick);
+}
+
 function TransitionOverlay({
   blocking,
   children,
@@ -1868,11 +1902,18 @@ export function SharedTransitionProvider({
   );
 
   /**
-   * Hands the clock to the frame after the current commit reaches the
-   * compositor. Reanimated timestamps t0 at the first frame the animation is
-   * evaluated on, so an animation started in the same commit that mounts its
-   * overlay burns the head of the flight on frames Fabric has not drawn yet and
-   * the visible remainder plays out compressed — a snap instead of a flight.
+   * Hands the clock to the first frame on which the UI thread is presenting at
+   * a steady cadence again. Reanimated timestamps t0 at the first frame the
+   * animation is evaluated on; deferring by a single JS frame is not enough,
+   * because the overlay's own mount commit can stall the UI thread BETWEEN the
+   * first and second evaluated frames — the spring then reads that stall as
+   * elapsed travel and the first presented flight frame lands mid-flight (a
+   * visible jump from the static source straight to a half-expanded card).
+   * Waiting for two consecutive UI-thread frames within a vsync-and-a-half of
+   * each other starts the clock only once that thread is flowing again; a hard
+   * cap keeps a pathologically busy thread from delaying the flight. (A
+   * render-server stall — e.g. first-time texture upload of large capture
+   * bitmaps — is invisible to UI-thread callbacks and is NOT covered here.)
    */
   const startAutomaticMotionNextFrame = React.useCallback(
     (
@@ -1881,10 +1922,15 @@ export function SharedTransitionProvider({
       sessionMotion: SharedTransitionMotion
     ) => {
       cancelDeferredMotionFrame();
-      const frame =
-        globalThis.requestAnimationFrame ??
-        ((callback) => setTimeout(callback, 16));
-      const handle = frame(() => {
+      const state = { cancelled: false };
+      deferredMotionFrame.current = {
+        sessionId,
+        cancel: () => {
+          state.cancelled = true;
+        },
+      };
+      const beginMotion = () => {
+        if (state.cancelled) return;
         deferredMotionFrame.current = null;
         // A cleared, failed or superseded session must not resurrect a clock.
         if (
@@ -1894,12 +1940,8 @@ export function SharedTransitionProvider({
           return;
         }
         startAutomaticMotion(sessionId, duration, sessionMotion);
-      });
-      const cancelFrame = globalThis.cancelAnimationFrame ?? clearTimeout;
-      deferredMotionFrame.current = {
-        sessionId,
-        cancel: () => cancelFrame(handle as never),
       };
+      scheduleOnUI(waitForSteadyFrameCadence, beginMotion);
     },
     [cancelDeferredMotionFrame, startAutomaticMotion]
   );
@@ -1955,14 +1997,12 @@ export function SharedTransitionProvider({
       );
       return;
     }
-    if (session.retained && session.prearmed) {
-      // A prearmed retained close is born in `ready` (capsule.ts), so this is
-      // the very commit that first publishes the session's overlay props. Give
-      // Fabric that frame before the clock starts.
-      startAutomaticMotionNextFrame(sessionId, duration, sessionMotion);
-      return;
-    }
-    startAutomaticMotion(sessionId, duration, sessionMotion);
+    // Opens and prearmed retained closes both reach `ready` on (or right
+    // after) the commit that publishes their overlay props; an open's
+    // destination commit is also the heaviest of the whole flight. Route both
+    // through the cadence gate so the clock starts only once frames present
+    // steadily again.
+    startAutomaticMotionNextFrame(sessionId, duration, sessionMotion);
   }, [
     gestureBaselineTranslationY,
     gestureSettled,
@@ -3138,7 +3178,17 @@ export function SharedTransitionProvider({
     (session.phase === "rearming" ||
       session.phase === "ready" ||
       session.phase === "interacting");
-  const blocking = session != null && !trackingInteractiveGesture;
+  // Once an open's motion has finished, the destination is committed and
+  // already renders its final layout beneath the parked planes; swallowing
+  // taps there reads as an unresponsive screen (the close button most
+  // visibly). Only the phases that still own motion or native capture keep
+  // the input shield.
+  const settledAfterMotion =
+    session != null &&
+    session.direction === "open" &&
+    (session.phase === "restoring" || session.phase === "complete");
+  const blocking =
+    session != null && !trackingInteractiveGesture && !settledAfterMotion;
 
   const renderTransitionPlane = ({
     element,
