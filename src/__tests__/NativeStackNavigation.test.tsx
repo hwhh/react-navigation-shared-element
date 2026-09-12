@@ -24,6 +24,7 @@ let mockFocused = true;
 let mockRequest: SharedTransitionRequest | undefined;
 let mockRemovalHandle: SharedTransitionRemovalHandle | undefined;
 let mockDeferredCallbacks = new Set<() => void>();
+let mockRoutes: { key: string }[] = [{ key: "list:1" }, { key: "detail:1" }];
 const mockDispatch = jest.fn();
 const mockGoBack = jest.fn(() => ({ type: "GO_BACK" } as NavigationAction));
 const mockInvalidateReturnCapsule = jest.fn();
@@ -44,7 +45,11 @@ const mockDeferUntilIdle = jest.fn((callback: () => void) => {
 
 jest.mock("@react-navigation/native", () => ({
   CommonActions: { goBack: () => mockGoBack() },
-  useNavigation: () => ({ dispatch: mockDispatch }),
+  useNavigation: () => ({
+    dispatch: mockDispatch,
+    getState: () => ({ routes: mockRoutes }),
+  }),
+  useRoute: () => ({ key: "detail:1" }),
   useIsFocused: () => mockFocused,
   usePreventRemove: (enabled: boolean, callback: PreventRemoveCallback) => {
     mockPreventRemove = enabled ? callback : undefined;
@@ -114,6 +119,7 @@ describe("useSharedTransitionRemoval", () => {
     mockRequest = undefined;
     mockRemovalHandle = undefined;
     mockDeferredCallbacks = new Set();
+    mockRoutes = [{ key: "list:1" }, { key: "detail:1" }];
     mockDispatch.mockReset();
     mockGoBack.mockClear();
     mockConsumeRemovalBypass.mockReset();
@@ -195,6 +201,21 @@ describe("useSharedTransitionRemoval", () => {
 
     remove({ type: "POP" } as NavigationAction);
     expect(mockBegin).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves the guard down when the replay removed this route", () => {
+    const action = { type: "GO_BACK" } as NavigationAction;
+    // The real navigator drops the route synchronously inside `dispatch`.
+    mockDispatch.mockImplementation(() => {
+      mockRoutes = [{ key: "list:1" }];
+    });
+
+    remove(action);
+    act(() => mockRequest?.action());
+
+    // Re-arming here would re-register `preventRemove` for a key the navigator
+    // no longer holds, which @react-navigation/core rejects by throwing.
+    expect(mockPreventRemove).toBeUndefined();
   });
 
   it("gives a removal policy exclusive ownership until it settles", () => {

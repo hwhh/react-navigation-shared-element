@@ -4,6 +4,7 @@ import {
   useIsFocused,
   useNavigation,
   usePreventRemove,
+  useRoute,
 } from "@react-navigation/native";
 import * as React from "react";
 import { useWindowDimensions } from "react-native";
@@ -105,6 +106,7 @@ function useSharedTransitionRemovalInternal(
   dismissOptions?: SharedTransitionDismissOptions
 ): SharedTransitionRemovalHandle {
   const navigation = useNavigation();
+  const route = useRoute();
   const isFocused = useIsFocused();
   const { begin, deferUntilIdle } = useSharedTransition();
   const {
@@ -141,11 +143,18 @@ function useSharedTransitionRemovalInternal(
     try {
       navigation.dispatch(action);
     } finally {
-      // A stale action can leave this route mounted; later removals still need a guard.
       setRemovalGuardSettled(false);
-      setRemovalGuardEnabled(true);
+      // Only a stale action that left this route mounted still needs a guard.
+      // Re-arming after the dispatch removed this route would register a
+      // `preventRemove` entry for a key the navigator no longer holds, which
+      // @react-navigation/core rejects by throwing.
+      const stillMounted =
+        navigation
+          .getState()
+          ?.routes.some((candidate) => candidate.key === route.key) ?? false;
+      if (stillMounted) setRemovalGuardEnabled(true);
     }
-  }, [navigation, removalGuardSettled]);
+  }, [navigation, removalGuardSettled, route.key]);
 
   const cancelPendingRemoval = React.useCallback(() => {
     const pending = pendingRemoval.current;
