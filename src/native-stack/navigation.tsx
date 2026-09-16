@@ -41,7 +41,7 @@ export type SharedTransitionRemovalHandle = Readonly<{
 }>;
 
 export type SharedTransitionDismissOptions = Readonly<{
-  /** Defaults to true while the route is focused. */
+  /** Enables the pan, not return-capture maintenance. Defaults to true while focused. */
   enabled?: boolean;
   /** Full drag distance. Defaults to 72% of the current window height. */
   distance?: number;
@@ -307,11 +307,12 @@ function useSharedTransitionRemovalInternal(
     dismissOptions.enabled !== false;
 
   React.useEffect(() => {
-    if (!dismissEnabled || !descriptor) {
+    if (!isFocused || !descriptor) {
       registerDismissGesture(dismissOwner.current, null);
       return;
     }
     registerDismissGesture(dismissOwner.current, {
+      gestureEnabled: dismissEnabled,
       request: {
         direction: "close",
         ...descriptor,
@@ -320,9 +321,9 @@ function useSharedTransitionRemovalInternal(
         fallback: dispatchDismiss,
       },
       distance: dismissDistance,
-      scrollOffset: dismissOptions.scrollOffset,
-      refreshKey: dismissOptions.refreshKey,
-      activationAxis: dismissOptions.activationAxis,
+      scrollOffset: dismissOptions?.scrollOffset,
+      refreshKey: dismissOptions?.refreshKey,
+      activationAxis: dismissOptions?.activationAxis,
     });
     return () => registerDismissGesture(dismissOwner.current, null);
   }, [
@@ -333,6 +334,7 @@ function useSharedTransitionRemovalInternal(
     dismissOptions?.refreshKey,
     dismissOptions?.activationAxis,
     dispatchDismiss,
+    isFocused,
     registerDismissGesture,
   ]);
 

@@ -83,6 +83,8 @@ export type CoordinatorContextValue = {
 
 export type SharedTransitionDismissRegistration = Readonly<{
   request: SharedTransitionRequest;
+  /** Disabling the pan still keeps the return capture current for button closes. */
+  gestureEnabled?: boolean;
   scrollOffset?: SharedValue<number>;
   distance: number;
   refreshKey?: string | number;

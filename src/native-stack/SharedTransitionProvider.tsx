@@ -1711,6 +1711,7 @@ export function SharedTransitionProvider({
     idleBoundary,
     motion,
     prearmSession,
+    registryVersion,
     session,
   ]);
 
@@ -2198,6 +2199,7 @@ export function SharedTransitionProvider({
     // drag the user is still holding.
     if (
       !registration ||
+      registration.gestureEnabled === false ||
       !hasInteractiveReturnPointRef.current(registration.request)
     ) {
       return;
@@ -2265,6 +2267,7 @@ export function SharedTransitionProvider({
       session.phase === "interacting");
   const dismissGestureRegistered =
     dismissRegistration != null &&
+    dismissRegistration.value.gestureEnabled !== false &&
     dismissTransitionDuration != null &&
     validDismissDistance;
   /** The drag may start. Its first frame may still need an on-demand rearm. */
@@ -2300,7 +2303,8 @@ export function SharedTransitionProvider({
     // Publish availability after every scalar the UI worklet snapshots.
     const nextAvailable = dismissGestureEnabled
       ? 1
-      : dismissRegistration != null
+      : dismissRegistration != null &&
+        dismissRegistration.value.gestureEnabled !== false
       ? 2
       : 0;
     gestureAvailable.value = nextAvailable;

@@ -5,6 +5,15 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 `4.0.0-rc.1` section are inherited from upstream
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element).
 
+## [4.0.0-rc.20] - 2026-09-16
+
+### Fixed
+
+- Focused removal hooks maintain idle return captures even when swipe dismissal
+  is disabled, allowing button closes to reuse prepared END pixels.
+- Idle prearm retries when a temporarily detached endpoint republishes its
+  existing Fabric identity.
+
 ## [4.0.0-rc.19] - 2026-09-16
 
 ### Fixed

@@ -535,6 +535,8 @@ async function createPrearmedGestureFixture(
   return {
     close,
     closeRequest,
+    detailCardOwner,
+    dismissOwner,
     transitionIds: [backdropId, cardId] as const,
     tree,
   };
@@ -1650,6 +1652,72 @@ describe("retained interactive card lifecycle", () => {
     await parkRetainedTransitions(tree, [retained.backdropId, retained.cardId]);
     expect(coordinator!.canBeginInteractive(closeRequest)).toBe(true);
 
+    act(() => tree.unmount());
+  });
+
+  it("resumes idle prearm when the same destination endpoint republishes", async () => {
+    const { tree, closeRequest, detailCardOwner, transitionIds } =
+      await createPrearmedGestureFixture();
+    act(() => {
+      coordinator!.registerElement("detail", "card", detailCardOwner, null);
+    });
+    expect(coordinator!.canBeginInteractive(closeRequest)).toBe(false);
+    expect(transitions(tree.root).some((plane) => plane.props.active)).toBe(
+      false
+    );
+
+    act(() => {
+      coordinator!.registerElement(
+        "detail",
+        "card",
+        detailCardOwner,
+        detailCard
+      );
+    });
+    expect(
+      transitions(tree.root).some(
+        (plane) => plane.props.active && plane.props.refreshRetainedEnd
+      )
+    ).toBe(true);
+    await parkRetainedTransitions(tree, transitionIds);
+    expect(coordinator!.canBeginInteractive(closeRequest)).toBe(true);
+    act(() => tree.unmount());
+  });
+
+  it("prearms a button-only close without enabling its pan", async () => {
+    const { tree, closeRequest, dismissOwner, transitionIds } =
+      await createPrearmedGestureFixture();
+    const registration = {
+      request: closeRequest,
+      distance: 800,
+      gestureEnabled: false,
+      refreshKey: 1,
+    };
+    act(() => coordinator!.registerDismissGesture(dismissOwner, registration));
+    await parkRetainedTransitions(tree, transitionIds);
+
+    const activate = jest.fn();
+    const fail = jest.fn();
+    act(() => {
+      mockPanHandlers.onTouchesDown?.({
+        allTouches: [{ absoluteX: 100, absoluteY: 100 }],
+      });
+      mockPanHandlers.onTouchesMove?.(
+        { allTouches: [{ absoluteX: 100, absoluteY: 420 }] },
+        { activate, fail }
+      );
+    });
+    expect(activate).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+    expect(coordinator!.draggableRoute).toBeNull();
+
+    act(() => {
+      expect(
+        coordinator!.begin({ ...closeRequest, interaction: "automatic" })
+      ).toBe(true);
+    });
+    expect(coordinator!.phase).toBe("committing-navigation");
+    expect(closeRequest.action).toHaveBeenCalledTimes(1);
     act(() => tree.unmount());
   });
 
