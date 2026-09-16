@@ -5,6 +5,18 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries below th
 `4.0.0-rc.1` section are inherited from upstream
 [react-navigation-shared-element](https://github.com/IjzerenHein/react-navigation-shared-element).
 
+## [4.0.0-rc.19] - 2026-09-16
+
+### Fixed
+
+- Destination controls accept taps as soon as opening motion finishes, while
+  native captures are still restoring. Active motion and closing restoration
+  keep their input shield.
+- Replayed removals only re-arm their guard if the route remains in the
+  navigator, avoiding a prevent-remove registration for an already-removed route.
+- Automatic motion waits for steady UI frame cadence, capped at 250 ms, so
+  overlay mounting does not consume the beginning of the visible animation.
+
 ## [4.0.0-rc.18] - 2026-08-22
 
 ### Added
