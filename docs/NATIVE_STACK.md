@@ -300,6 +300,10 @@ refreshes and parks the retained END capture before the gesture is re-enabled.
 Change `refreshKey` whenever detail pixels mutate without replacing a shared
 element's Fabric identity.
 
+Setting `enabled: false` disables the pan while keeping idle return-capture
+maintenance active for button closes. `useSharedTransitionRemoval` also
+maintains the focused route's return capture without installing a dismiss pan.
+
 ```tsx
 useSharedTransitionDismiss(descriptor, {
   enabled: !editing && !saving,

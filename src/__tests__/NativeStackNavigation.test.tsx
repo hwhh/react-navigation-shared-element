@@ -560,6 +560,40 @@ describe("useSharedTransitionRemoval", () => {
     expect(mockRegisterDismissGesture).toHaveBeenLastCalledWith(owner, null);
   });
 
+  it.each([false, true])(
+    "registers return-capture maintenance without a gesture (dismiss hook: %s)",
+    (dismissHook) => {
+      const scrollOffset = { value: 0 };
+      mockRegisterDismissGesture.mockClear();
+      act(() => {
+        tree.update(
+          dismissHook ? (
+            <DismissProbe
+              transition={descriptor}
+              options={{ enabled: false, scrollOffset, refreshKey: 1 }}
+            />
+          ) : (
+            <Probe transition={{ ...descriptor, fromRoute: "detail:2" }} />
+          )
+        );
+      });
+
+      const registration = mockRegisterDismissGesture.mock.calls.at(-1)?.[1];
+      expect(registration).toMatchObject({
+        gestureEnabled: false,
+        request: {
+          direction: "close",
+          fromRoute: dismissHook ? "detail:1" : "detail:2",
+          toRoute: "list:1",
+          elements: descriptor.elements,
+        },
+      });
+      if (dismissHook) {
+        expect(registration).toMatchObject({ scrollOffset, refreshKey: 1 });
+      }
+    }
+  );
+
   it("republishes the same gesture owner when refreshKey changes", () => {
     act(() =>
       tree.update(
