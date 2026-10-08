@@ -16,6 +16,7 @@ import type { ExactSharedElementNode } from "../native-stack/types";
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
 jest.mock("react-native", () => ({
+  Platform: { OS: "ios" },
   StyleSheet: { create: (styles: unknown) => styles },
 }));
 

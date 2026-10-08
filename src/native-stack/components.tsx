@@ -4,7 +4,12 @@ import {
   type SharedElementProps as PrimitiveSharedElementProps,
 } from "@hwhh/react-native-shared-element";
 import * as React from "react";
-import { StyleSheet, type StyleProp, type ViewStyle } from "react-native";
+import {
+  Platform,
+  StyleSheet,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
 
 import {
@@ -52,84 +57,87 @@ export function SharedTransitionScene({
   const role = sceneRole(routeKey);
   const draggable = draggableRoute === routeKey;
   const traveling = closingRoute === routeKey;
-  // Reanimated subscribes a mapper to every shared value in its CLOSURE
-  // (extracted statically), not to values a run happens to read — so skipping
-  // the per-frame evaluation for constant roles requires a worklet whose
-  // closure does not mention progress at all. Three distinct worklets, chosen
-  // by role: background/null scenes (the common case — the backdrop forces
-  // both active routes to "background") register the static one and stop
-  // paying a worklet evaluation on every flight frame.
-  const motionStyle = useAnimatedStyle(
-    role === "entering"
-      ? () => {
-          "worklet";
-          return { opacity: unitProgress(progress.value) };
-        }
-      : role === "exiting"
-      ? () => {
-          "worklet";
-          return { opacity: 1 - unitProgress(progress.value) };
-        }
-      : () => {
-          "worklet";
-          return { opacity: 1 };
-        },
-    [role]
+  // Native effect dependencies come from worklet closures. Keep their shape
+  // stable, while inactive capture objects contain no shared-value inputs.
+  const motion = React.useMemo(
+    () =>
+      role === "entering" || role === "exiting"
+        ? { role, progress }
+        : undefined,
+    [role, progress]
   );
-  // A close conceals only the DECLARED endpoints, so everything else on the
-  // screen is live pixels the overlay transform cannot reach. Carrying the
-  // drag here — and, for a closing route, the flight itself — is what makes
-  // the whole screen travel as one card instead of the shared bits flying off
-  // a screen that stays put. Same worklet-closure discipline as motionStyle:
-  // a scene that cannot be dragged or is not closing never mentions these
-  // values, so it pays no per-frame evaluation for them.
-  const dragStyle = useAnimatedStyle(
-    traveling
-      ? (): ViewStyle => {
-          "worklet";
-          const dx = dragX.value;
-          const dy = dragY.value;
-          const ds = dragScale.value;
-          const target = sceneTravelTarget.value;
-          const width = sceneWidth.value;
-          const height = sceneHeight.value;
-          if (target.ready !== 1 || width <= 0 || height <= 0) {
-            // No measured card rect: keep the plain held-card transform and
-            // let the classic dissolve close the flight. `ready` can flip
-            // from 1 to 0 mid-flight (a rotation/resize invalidating the
-            // captured target — see sceneTravelTarget's doc), so every key
-            // the windowed branch below can set must be explicitly restored
-            // here too, or the scene sticks at its last windowed size.
-            return {
-              position: "relative" as const,
-              left: 0,
-              top: 0,
-              width: "100%" as const,
-              height: "100%" as const,
-              borderRadius: 0,
-              opacity: 1,
-              transform: [
-                { translateX: dx },
-                { translateY: dy },
-                { scale: ds },
-              ],
-            };
+  const motionStyle = useAnimatedStyle(
+    () => {
+      "worklet";
+      if (!motion) return { opacity: 1 };
+      const opacity = unitProgress(motion.progress.value);
+      return { opacity: motion.role === "entering" ? opacity : 1 - opacity };
+    },
+    Platform.OS === "web" ? [motion] : undefined
+  );
+  const dragMotion = React.useMemo(
+    () =>
+      traveling
+        ? {
+            kind: "travel" as const,
+            dragX,
+            dragY,
+            dragScale,
+            sceneTravelTarget,
+            sceneWidth,
+            sceneHeight,
+            cardProgress,
+            dragHold,
           }
-          // The card clock is 0 while the finger holds the card and rejoins
-          // the flight continuously on release, so composing the drag with
-          // the travel pointwise is seamless at every frame. The scene is a
-          // WINDOW shrinking onto the card rect — the reference card-close —
-          // not a fitted scale: the card is nearly screen-wide but a
-          // fraction of the height, so a fitted scale would barely move.
-          const q = unitProgress(cardProgress.value);
+        : draggable
+        ? { kind: "drag" as const, dragX, dragY, dragScale }
+        : undefined,
+    [
+      traveling,
+      draggable,
+      dragX,
+      dragY,
+      dragScale,
+      sceneTravelTarget,
+      sceneWidth,
+      sceneHeight,
+      cardProgress,
+      dragHold,
+    ]
+  );
+  const dragStyle = useAnimatedStyle(
+    (): ViewStyle => {
+      "worklet";
+      if (!dragMotion) {
+        return {
+          position: "relative",
+          left: 0,
+          top: 0,
+          width: "100%",
+          height: "100%",
+          borderRadius: 0,
+          opacity: 1,
+          transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }],
+        };
+      }
+      const dx = dragMotion.dragX.value;
+      const dy = dragMotion.dragY.value;
+      const ds = dragMotion.dragScale.value;
+      if (dragMotion.kind === "travel") {
+        const target = dragMotion.sceneTravelTarget.value;
+        const width = dragMotion.sceneWidth.value;
+        const height = dragMotion.sceneHeight.value;
+        if (target.ready === 1 && width > 0 && height > 0) {
+          const q = unitProgress(dragMotion.cardProgress.value);
           const FADE_START = 0.75;
           return {
-            position: "absolute" as const,
+            position: "absolute",
             left: 0,
             top: 0,
             width: width + (target.width - width) * q,
             height: height + (target.height - height) * q,
-            borderRadius: target.radius * Math.max(q, dragHold.value),
+            borderRadius:
+              target.radius * Math.max(q, dragMotion.dragHold.value),
             transform: [
               { translateX: dx + target.x * q },
               { translateY: dy + target.y * q },
@@ -139,42 +147,19 @@ export function SharedTransitionScene({
               q <= FADE_START ? 1 : 1 - (q - FADE_START) / (1 - FADE_START),
           };
         }
-      : draggable
-      ? (): ViewStyle => {
-          "worklet";
-          return {
-            position: "relative" as const,
-            left: 0,
-            top: 0,
-            width: "100%" as const,
-            height: "100%" as const,
-            borderRadius: 0,
-            opacity: 1,
-            transform: [
-              { translateX: dragX.value },
-              { translateY: dragY.value },
-              { scale: dragScale.value },
-            ],
-          };
-        }
-      : (): ViewStyle => {
-          "worklet";
-          // Reanimated keeps previously-applied keys when a later run stops
-          // returning them, so every key the traveling variant can set must
-          // be explicitly restored here or a degraded close leaves the scene
-          // shrunk and invisible.
-          return {
-            position: "relative" as const,
-            left: 0,
-            top: 0,
-            width: "100%" as const,
-            height: "100%" as const,
-            borderRadius: 0,
-            opacity: 1,
-            transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }],
-          };
-        },
-    [draggable, traveling]
+      }
+      return {
+        position: "relative",
+        left: 0,
+        top: 0,
+        width: "100%",
+        height: "100%",
+        borderRadius: 0,
+        opacity: 1,
+        transform: [{ translateX: dx }, { translateY: dy }, { scale: ds }],
+      };
+    },
+    Platform.OS === "web" ? [dragMotion] : undefined
   );
   // Content inside the shrinking window: eases toward the card's width scale
   // with its top edge tracking the window top and centers aligned, so the
@@ -190,33 +175,27 @@ export function SharedTransitionScene({
   // copies of the same expense in two different layouts, each with a shadow.
   // Emptying the container first lets the last stretch of the flight be a
   // plain surface settling onto a plain surface.
+  const contentMotion = React.useMemo(
+    () =>
+      traveling
+        ? { sceneTravelTarget, sceneWidth, sceneHeight, cardProgress }
+        : undefined,
+    [traveling, sceneTravelTarget, sceneWidth, sceneHeight, cardProgress]
+  );
   const contentTravelStyle = useAnimatedStyle(
-    traveling
-      ? (): ViewStyle => {
-          "worklet";
-          const target = sceneTravelTarget.value;
-          const width = sceneWidth.value;
-          const height = sceneHeight.value;
-          if (target.ready !== 1 || width <= 0 || height <= 0) {
-            // Same mid-flight invalidation as dragStyle above: restore the
-            // identity key set instead of leaving a stale windowed frame's
-            // absolute size/transform stuck in place.
-            return {
-              position: "relative" as const,
-              left: 0,
-              top: 0,
-              width: "100%" as const,
-              height: "100%" as const,
-              opacity: 1,
-              transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }],
-            };
-          }
-          const q = unitProgress(cardProgress.value);
+    (): ViewStyle => {
+      "worklet";
+      if (contentMotion) {
+        const target = contentMotion.sceneTravelTarget.value;
+        const width = contentMotion.sceneWidth.value;
+        const height = contentMotion.sceneHeight.value;
+        if (target.ready === 1 && width > 0 && height > 0) {
+          const q = unitProgress(contentMotion.cardProgress.value);
           const windowWidth = width + (target.width - width) * q;
           const endScale = target.width / width;
           const scale = 1 + (endScale - 1) * q;
           return {
-            position: "absolute" as const,
+            position: "absolute",
             left: 0,
             top: 0,
             width,
@@ -234,19 +213,18 @@ export function SharedTransitionScene({
             ],
           };
         }
-      : (): ViewStyle => {
-          "worklet";
-          return {
-            position: "relative" as const,
-            left: 0,
-            top: 0,
-            width: "100%" as const,
-            height: "100%" as const,
-            opacity: 1,
-            transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }],
-          };
-        },
-    [traveling]
+      }
+      return {
+        position: "relative",
+        left: 0,
+        top: 0,
+        width: "100%",
+        height: "100%",
+        opacity: 1,
+        transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }],
+      };
+    },
+    Platform.OS === "web" ? [contentMotion] : undefined
   );
   const owner = React.useRef<RegistrationOwner>({});
   const latestNode = React.useRef<SharedElementNode | null>(null);
