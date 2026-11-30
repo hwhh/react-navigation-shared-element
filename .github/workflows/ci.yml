@@ -15,8 +15,7 @@ concurrency:
 
 jobs:
   verify:
-    # Require the physical CI host rather than any legacy self-hosted VM.
-    runs-on: ["self-hosted", "linux", "x64", "ci", "ci-runner-01"]
+    runs-on: [self-hosted, ci-fresh]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
