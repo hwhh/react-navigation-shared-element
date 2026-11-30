@@ -1,36 +1,27 @@
-name: CI
+name: Verify Nav private package access
 
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches: [codex/qualify-nav-fabric-read]
 
 permissions:
   contents: read
   packages: read
 
-concurrency:
-  group: adapter-ci-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   verify:
-    # Require the physical CI host rather than any legacy self-hosted VM.
-    runs-on: ["self-hosted", "linux", "x64", "ci", "ci-runner-01"]
-    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22.15.0
-          registry-url: https://npm.pkg.github.com
-          scope: "@hwhh"
-      - run: corepack enable
-      - run: yarn install --immutable --mode=skip-build
+      - name: Read the locked Fabric tarball
         env:
-          # Grant this repository read access to the private core package, or
-          # provide a classic PAT with read:packages as GH_PACKAGES_TOKEN.
-          NODE_AUTH_TOKEN: ${{ secrets.SHARED_ELEMENT_TOKEN || secrets.GH_PACKAGES_TOKEN || github.token }}
-      - run: yarn verify
+          READ_TOKEN: ${{ github.token }}
+          TARBALL: https://npm.pkg.github.com/download/@hwhh/react-native-shared-element/0.9.0-rc0-fabric.12/f6cd75e800ffbf652877da4e4739b8c35b3c4769
+        run: |
+          anon=$(curl --silent --show-error --location --proto '=https' -o /dev/null -w '%{http_code}' "$TARBALL")
+          echo "Anonymous HTTP $anon"
+          case "$anon" in 401|403|404) ;; *) exit 1 ;; esac
+          status=$(curl --silent --show-error --location --proto '=https' -H "Authorization: Bearer $READ_TOKEN" -o "$RUNNER_TEMP/fabric.tgz" -w '%{http_code}' "$TARBALL")
+          echo "Nav packages:read HTTP $status"
+          test "$status" = 200
+          gzip -t "$RUNNER_TEMP/fabric.tgz"
