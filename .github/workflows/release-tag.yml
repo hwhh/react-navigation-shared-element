@@ -1,0 +1,14 @@
+name: Release tag signal
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  signal:
+    if: github.ref_type == 'tag' && github.actor_id == '17745809' && github.triggering_actor == 'hwhh'
+    runs-on: ubuntu-latest
+    steps:
+      - run: 'true'
