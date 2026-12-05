@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' && '["self-hosted","ci-main-02"]' || '["self-hosted","ci-fresh"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
