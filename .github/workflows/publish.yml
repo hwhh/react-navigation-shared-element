@@ -43,7 +43,7 @@ jobs:
             .id == (env.SIGNAL_ID | tonumber) and .run_attempt == (env.SIGNAL_ATTEMPT | tonumber) and
             .event == "push" and .status == "completed" and .conclusion == "success" and
             .path == ".github/workflows/release-tag.yml" and
-            .repository.id == 1299861746 and .repository.private == true and .head_repository.id == .repository.id and
+            .repository.id == 1299861746 and .head_repository.id == .repository.id and
             .repository.owner.id == 17745809 and .actor.id == 17745809 and .triggering_actor.id == 17745809
           ' <<< "$signal" >/dev/null
           tag=$(jq -er '.head_branch' <<< "$signal")
@@ -57,7 +57,7 @@ jobs:
 
   publish:
     needs: preflight
-    runs-on: [self-hosted, ci-deploy-vm-02]
+    runs-on: ubuntu-latest
     environment: production
     permissions:
       contents: read
